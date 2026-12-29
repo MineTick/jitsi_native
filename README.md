@@ -4,9 +4,13 @@
 
 [Запуск на Linux](#linux) · [Вход во встречу](#вход-во-встречу) · [Управление звонком](#во-время-встречи) · [Если что-то не работает](#если-что-то-не-работает) · [Сборка для Mac](#macos)
 
+[Готовые сборки](https://github.com/MineTick/jitsi_native/releases) для Linux и macOS выходят вместе как предварительный релиз после успешной [сборки ветки `main`](https://github.com/MineTick/jitsi_native/actions/workflows/build.yml).
+
 ## Linux
 
-Если зависимости уже установлены, запустите клиент из корня проекта.
+Скачайте `Jitsi-Native-Linux-x86_64.tar.gz` со [страницы релизов](https://github.com/MineTick/jitsi_native/releases). Распакуйте архив и запустите `./install.sh` из папки `jitsi-native`. Сборка рассчитана на Ubuntu 26.04 x86‑64. Qt и GStreamer с плагинами нужно установить отдельно.
+
+Для запуска из исходников установите зависимости и выполните команду в корне проекта.
 
 ```sh
 cargo run --locked
@@ -31,7 +35,7 @@ cargo run --locked
 
 ### Установка и обновление
 
-Для установки в свой профиль понадобятся `desktop-file-utils` и `curl`. В корне проекта выполните две команды.
+Для установки в свой профиль понадобятся `desktop-file-utils` и `curl`. Если собираете клиент из исходников, выполните в корне проекта обе команды.
 
 ```sh
 cargo build --release --locked
@@ -95,7 +99,7 @@ cargo build --release --locked
 
 Сборка для **macOS Monterey 12.0 на Intel** пока не проверена на реальном Mac.
 
-В GitHub Actions откройте [macOS Monterey (Intel)](https://github.com/MineTick/jitsi_native/actions/workflows/macos.yml) и выберите **Run workflow** для ветки `main`. После успешной сборки скачайте архив из **Artifacts**. Внутри находится `Jitsi-Native-Monterey-x86_64.dmg`. Приложение подписано локально и не прошло нотариальную проверку Apple.
+Скачайте `Jitsi-Native-Monterey-x86_64.dmg` со [страницы релизов](https://github.com/MineTick/jitsi_native/releases). Откройте образ и перетащите Jitsi Native в папку «Программы». Приложение подписано локально и не прошло нотариальную проверку Apple.
 
 <details>
 <summary>Сборка на своём Mac</summary>

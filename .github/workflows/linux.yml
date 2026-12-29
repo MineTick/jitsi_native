@@ -1,0 +1,48 @@
+name: Linux (x86_64)
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    timeout-minutes: 40
+    steps:
+      - name: Install build and runtime dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git build-essential cargo cmake pkg-config python3 \
+            qt6-base-dev qt6-declarative-dev qt6-qpa-plugins qt6-svg-plugins \
+            qml6-module-qtcore qml6-module-qtqml-workerscript qml6-module-qtmultimedia \
+            qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-dialogs \
+            qml6-module-qtquick-layouts qml6-module-qtquick-shapes \
+            qml6-module-qtquick-templates qml6-module-qtquick-window \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            libgstreamer-plugins-bad1.0-dev libnice-dev \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-nice
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build and verify startup
+        run: |
+          cargo fetch --locked
+          ./jitsi-dev build
+      - name: Package the client and installer
+        run: |
+          tar -czf target/Jitsi-Native-Linux-x86_64.tar.gz --transform='s,^,jitsi-native/,' \
+            target/release/jitsi-native install.sh packaging/jitsi-native.desktop \
+            packaging/jitsi-native.svg sounds/LICENSE emoji/LICENSE
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Jitsi-Native-Linux-x86_64
+          path: target/Jitsi-Native-Linux-x86_64.tar.gz
+          if-no-files-found: error
+          compression-level: 0

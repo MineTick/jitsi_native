@@ -1,0 +1,36 @@
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    uses: ./.github/workflows/linux.yml
+  macos:
+    uses: ./.github/workflows/macos.yml
+  release:
+    needs: [linux, macos]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+      - name: Publish both builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          build="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+          gh release create "build-$build" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --prerelease --title "Jitsi Native · $build" \
+            --notes "Сборка ветки main из коммита $GITHUB_SHA." \
+            Jitsi-Native-Linux-x86_64.tar.gz Jitsi-Native-Monterey-x86_64.dmg

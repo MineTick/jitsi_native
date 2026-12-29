@@ -14,7 +14,7 @@
 | WebRTC, кодеки и устройства | `src/media.cpp`, `src/audio.cpp`, очередь TCP в `src/media_socket.h` |
 | Захват экрана | `src/portal.rs` на Linux и `src/macos.rs` на macOS, оба под именем `portal` |
 | Картинка в картинке | `qml/components/ScreenPip.qml`, поддержка Wayland в `src/pip.cpp` |
-| Сборка и упаковка | `Cargo.toml`, `build.rs`, `install.sh`, `packaging/`, `.github/workflows/macos.yml` |
+| Сборка и упаковка | `Cargo.toml`, `build.rs`, `install.sh`, `packaging/`, `.github/workflows/` |
 | Тесты | Внутри модулей Rust, `tests/tst_*.qml`, `tests/tcp-queue.cpp`, `tests/test_diagnostics.py` |
 | Диагностика | `jitsi-dev`, `diagnose*.sh`, `benchmark-video.py` |
 
