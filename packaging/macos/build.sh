@@ -1,0 +1,93 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+if [[ $(uname -s) != Darwin ]]; then
+    echo "Для сборки требуются macOS и Xcode." >&2
+    exit 1
+fi
+
+export MACOSX_DEPLOYMENT_TARGET=12.0
+if ! command -v qmake >/dev/null || [[ $(qmake -query QT_VERSION) != 6.9.* ]]; then
+    echo "Добавьте каталог bin из Qt 6.9 в начало PATH." >&2
+    exit 1
+fi
+QMAKE=$(command -v qmake)
+export QMAKE
+gst=${GSTREAMER_ROOT:-/Library/Frameworks/GStreamer.framework/Versions/1.0}
+export PKG_CONFIG_PATH="$gst/lib/pkgconfig:$gst/share/pkgconfig"
+export PKG_CONFIG_ALLOW_CROSS=1
+pkg-config --atleast-version=1.28 gstreamer-webrtc-1.0
+target=x86_64-apple-darwin
+export CARGO_TARGET_DIR="$PWD/target"
+cargo build --locked --release --target "$target"
+
+work=$(mktemp -d "$CARGO_TARGET_DIR/monterey.XXXXXXXX")
+app="$work/image/Jitsi Native.app"
+contents="$app/Contents"
+bin="$contents/MacOS/jitsi-native"
+bundle="$contents/Resources/gstreamer"
+mkdir -p "$contents/MacOS" "$bundle/lib" "$bundle/libexec"
+cp packaging/macos/Info.plist "$contents"
+plutil -lint "$contents/Info.plist"
+cp "$CARGO_TARGET_DIR/$target/release/jitsi-native" "$bin"
+cp sounds/LICENSE "$contents/Resources/jitsi-meet-LICENSE"
+cp emoji/LICENSE "$contents/Resources/unicode-LICENSE"
+
+# GStreamer resolves plugins and its scanner relative to libgstreamer
+cp -RP "$gst/lib/"*.dylib "$bundle/lib/"
+rsync -a --include='*.dylib' --include='*.so' --exclude='*' \
+    "$gst/lib/gstreamer-1.0/" "$bundle/lib/gstreamer-1.0/"
+mkdir -p "$bundle/libexec/gstreamer-1.0"
+cp "$gst/libexec/gstreamer-1.0/gst-plugin-scanner" "$bundle/libexec/gstreamer-1.0/"
+if [[ -d "$gst/share/licenses" ]]; then
+    ditto "$gst/share/licenses" "$bundle/licenses"
+fi
+macdeployqt "$app" -qmldir="$PWD/qml" -no-strip
+plugins=$(qmake -query QT_INSTALL_PLUGINS)
+if [[ -d "$plugins/permissions" ]]; then
+    ditto "$plugins/permissions" "$contents/PlugIns/permissions"
+fi
+
+lipo "$bin" -verify_arch x86_64
+otool -arch x86_64 -l "$bin" | awk '$1 == "minos" && $2 ~ /^12\.0(\.0)?$/ { ok=1 } END { exit !ok }'
+find "$contents" -type f \( -name '*.dylib' -o -name '*.so' -o -name gst-plugin-scanner \
+    -o \( -name 'Qt*' ! -name '*.*' \) \) \
+    -exec otool -arch x86_64 -l {} + | awk '
+    /:$/ { file=$0 }
+    $1 == "minos" && $2 + 0 >= 12 && $2 !~ /^12\.0(\.0)?$/ {
+        print file, "requires macOS", $2; failed=1
+    }
+    END { exit failed }'
+codesign --force --deep --sign - "$app"
+codesign --verify --deep --strict "$app"
+
+# Ignore Qt and GStreamer search paths inherited from the build environment
+mkdir "$work/home"
+for element in webrtcbin nicesrc dtlssrtpenc opusenc vp8enc osxaudiosrc osxaudiosink avfvideosrc; do
+    if ! env -i HOME="$work/home" PATH=/usr/bin:/bin GST_REGISTRY="$work/plugins.bin" \
+        GST_PLUGIN_SYSTEM_PATH="$bundle/lib/gstreamer-1.0" \
+        GST_PLUGIN_SCANNER="$bundle/libexec/gstreamer-1.0/gst-plugin-scanner" \
+        "$gst/bin/gst-inspect-1.0" --exists "$element"; then
+        echo "Не найден элемент GStreamer: $element" >&2
+        exit 1
+    fi
+done
+env -i HOME="$work/home" PATH=/usr/bin:/bin DYLD_PRINT_LIBRARIES=1 \
+    "$bin" >"$work/startup.log" 2>&1 &
+pid=$!
+sleep 8
+if ! kill "$pid" 2>/dev/null; then
+    cat "$work/startup.log" >&2
+    exit 1
+fi
+wait "$pid" || [[ $? == 143 ]]
+grep -F '/Jitsi Native.app/Contents/Frameworks/QtCore.framework/' "$work/startup.log"
+grep -F '/Jitsi Native.app/Contents/Resources/gstreamer/lib/libgstreamer' "$work/startup.log"
+
+ln -s /Applications "$work/image/Applications"
+dmg=Jitsi-Native-Monterey-x86_64.dmg
+hdiutil create -volname "Jitsi Native" -srcfolder "$work/image" -format UDZO "$work/$dmg"
+hdiutil verify "$work/$dmg"
+mv "$work/$dmg" "target/$dmg"
+printf 'Приложение %s\nОбраз %s\n' "$app" "$PWD/target/$dmg"

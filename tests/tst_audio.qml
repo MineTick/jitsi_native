@@ -1,0 +1,124 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtTest
+import "../qml/components"
+
+TestCase {
+    id: root
+    property string warning
+    name: "Audio"
+    width: 760
+    height: 540
+    when: windowShown
+    QtObject {
+        id: stub
+        property string mic: ""
+        property string speaker: ""
+        property bool sounds: true
+        property bool chatSounds: true
+        property int saves: 0
+        property int bitrate: 96000
+        property bool stereo: false
+        property bool red: false
+        property string failure
+        signal update(string kind, string data)
+
+        function audio_devices() {
+            update("audio", JSON.stringify({
+                input: mic, output: speaker, sounds, chatSounds,
+                bitrate, stereo, red,
+                inputs: [{id: "usb-mic", name: "USB"}],
+                outputs: [{id: "usb", name: "USB"}, {id: "bt", name: "Bluetooth"}]
+            }))
+        }
+        function save_audio(devices, enabled, messages, rate, dual, redundant) {
+            if (failure)
+                return failure
+            ++saves
+            mic = devices[0]
+            speaker = devices[1]
+            sounds = enabled
+            chatSounds = messages
+            bitrate = rate
+            stereo = dual
+            red = redundant
+            return ""
+        }
+    }
+
+    Component {
+        id: panel
+        AudioDialog { session: ({backend: stub, joined: false, warning: message => root.warning = message}) }
+    }
+
+    function test_opusSettings() {
+        const dialog = createTemporaryObject(panel, this)
+        findChild(dialog, "audioProfile").click()
+        const rate = findChild(dialog, "bitrate")
+        compare(rate.currentValue, 96000)
+        rate.currentIndex = 3
+        findChild(dialog, "stereo").click()
+        findChild(dialog, "opusRed").click()
+        dialog.refresh()
+        findChild(dialog, "saveAudio").click()
+        compare(stub.bitrate, 192000)
+        const next = createTemporaryObject(panel, this)
+        verify(findChild(next, "stereo").checked)
+        verify(findChild(next, "opusRed").checked)
+        compare(findChild(next, "bitrate").currentValue, 192000)
+    }
+
+    function test_failedSave() {
+        const dialog = createTemporaryObject(panel, this)
+        stub.failure = "Не удалось записать настройки"
+        findChild(dialog, "saveAudio").click()
+        compare(root.warning, stub.failure)
+        stub.failure = ""
+        verify(dialog.visible)
+    }
+
+    function test_selectAndRestore() {
+        stub.mic = "usb-mic"
+        stub.speaker = ""
+        const dialog = createTemporaryObject(panel, this)
+        const mic = findChild(dialog, "audioInput")
+        const speaker = findChild(dialog, "audioOutput")
+        compare(mic.currentValue, "usb-mic")
+        compare(speaker.currentValue, "")
+        const sounds = findChild(dialog, "entrySounds")
+        const messages = findChild(dialog, "chatSounds")
+        verify(!!messages && messages.checked)
+        verify(sounds.checked)
+        sounds.click()
+        speaker.currentIndex = 2
+        dialog.refresh()
+        verify(!sounds.checked)
+        compare(speaker.currentValue, "bt")
+        findChild(dialog, "saveAudio").click()
+        compare(stub.speaker, "bt")
+        compare(stub.mic, "usb-mic")
+        const next = createTemporaryObject(panel, this)
+        verify(!findChild(next, "entrySounds").checked)
+        verify(findChild(next, "chatSounds").checked)
+        findChild(next, "chatSounds").click()
+        compare(findChild(next, "audioOutput").currentValue, "bt")
+        findChild(next, "audioInput").currentIndex = 0
+        findChild(next, "saveAudio").click()
+        compare(stub.mic, "")
+        verify(!stub.chatSounds)
+        compare(stub.speaker, "bt")
+    }
+
+    function test_disconnectedAndCancel() {
+        stub.speaker = "disconnected"
+        const before = stub.saves
+        const dialog = createTemporaryObject(panel, this)
+        const speaker = findChild(dialog, "audioOutput")
+        compare(speaker.currentValue, "disconnected")
+        verify(speaker.currentText.includes("Недоступно"))
+        speaker.currentIndex = 0
+        dialog.reject()
+        compare(stub.saves, before)
+        compare(stub.speaker, "disconnected")
+    }
+}

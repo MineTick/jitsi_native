@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="448" viewBox="0 0 640 448">
+  <defs>
+    <linearGradient id="sky" x2="0.82" y2="1">
+      <stop stop-color="#303964"/><stop offset="0.57" stop-color="#4c4290"/><stop offset="1" stop-color="#9f82d4"/>
+    </linearGradient>
+    <linearGradient id="ridge" x1="0" x2="1" y1="0" y2=".2">
+      <stop stop-color="#685ccd"/><stop offset="1" stop-color="#afa3ef"/>
+    </linearGradient>
+    <linearGradient id="near" x2="0.5" y2="1">
+      <stop stop-color="#4c53aa"/><stop offset="1" stop-color="#191c44"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="448" rx="22" fill="url(#sky)"/>
+  <path fill="url(#ridge)" d="M0 192 C164 166 294 420 476 274 S599 142 640 143 V425 Q640 448 618 448 H22 Q0 448 0 426Z"/>
+  <path fill="#6758bf" d="M0 280 C192 354 225 426 408 297 Q534 211 640 250 V426 Q640 448 618 448 H22 Q0 448 0 426Z"/>
+  <path fill="url(#near)" d="M0 228 C146 162 310 348 459 353 Q544 367 640 290 V426 Q640 448 618 448 H22 Q0 448 0 426Z"/>
+  <path fill="#212345" fill-opacity=".72" d="M0 345 Q92 296 226 352 T474 379 Q537 354 640 370 V426 Q640 448 618 448 H22 Q0 448 0 426Z"/>
+  <g fill="#c6befa">
+  <circle cx="102" cy="78" r="2"/><circle cx="145" cy="143" r="1"/><circle cx="190" cy="53" r="1.4"/><circle cx="524" cy="80" r="2"/><circle cx="480" cy="156" r="1.4"/><circle cx="390" cy="54" r="1.1"/><circle cx="48" cy="150" r="1"/><circle cx="566" cy="141" r="1"/><circle cx="245" cy="96" r="1"/>
+  </g>
+</svg>

@@ -1,0 +1,311 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtTest
+import QtCore
+import "../qml"
+
+Item {
+    id: root
+    width: 900
+    height: 600
+
+    QtObject {
+        id: stub
+        property int heightLimit
+        property string sent
+        property string reaction
+        property int chimes
+        signal update(string kind, string data)
+        function chat_sound() { ++chimes }
+        function chat(message) { sent = message }
+        function react(id, emoji) { reaction = id + emoji }
+        function quality(height) { heightLimit = height }
+        function join() { update("joined", "demo") }
+    }
+    Session { id: room; backend: stub }
+    Component {
+        id: meeting
+        Meeting { width: 900; height: 600; session: room }
+    }
+
+    TestCase {
+        name: "MeetingMotion"
+        when: windowShown
+
+        function init() {
+            stub.chimes = 0
+            room.book.storage = StandardPaths.writableLocation(StandardPaths.TempLocation)
+                + "/jitsi-quality-" + Date.now() + ".ini"
+            room.join("https://meet.example/demo", "Аня", "")
+            room.participant({key: "guest", name: "Ева", mic: false, camera: false})
+        }
+
+        function cleanup() {
+            stub.update("end", "")
+        }
+
+        function test_shareHintOnlyDuringSetup() {
+            const view = createTemporaryObject(meeting, root)
+            const hint = findChild(view, "shareHint")
+            verify(!hint.visible)
+            stub.update("share", "pending")
+            tryCompare(hint, "opacity", 1)
+            stub.update("share", "ready")
+            verify(hint.message.length > 0)
+            stub.update("share", "on")
+            compare(hint.message, "")
+            tryCompare(hint, "visible", false)
+        }
+
+        function test_popOutScreen() {
+            const view = createTemporaryObject(meeting, root)
+            room.videoTile("guest/v1", "Ева", true)
+            room.tiles.setProperty(2, "frame", Qt.resolvedUrl("../qml/icons/camera.svg").toString())
+            const tile = findChild(view, "tile-guest/v1")
+            tryVerify(() => !!tile && tile.live)
+            const button = findChild(tile, "popOut")
+            verify(!!button)
+            mouseClick(button)
+            tryCompare(view, "pipKey", "guest/v1")
+            const pip = findChild(view, "screenPipWindow")
+            verify(!!pip)
+            tryCompare(pip, "visible", true)
+            pip.close()
+            tryCompare(view, "pipKey", "")
+            mouseClick(button)
+            tryCompare(pip, "visible", true)
+            compare(view.pinned, "")
+            room.remove("guest")
+            tryCompare(view, "pipKey", "")
+            tryCompare(pip, "visible", false)
+        }
+
+        function test_qualityDuringCall() {
+            const view = createTemporaryObject(meeting, root)
+            const button = findChild(view, "quality")
+            verify(!!button)
+            waitForRendering(view)
+            mouseClick(button)
+            const low = findChild(root.Window.window.contentItem, "quality360")
+            verify(!!low)
+            tryCompare(low, "visible", true)
+            low.click()
+            compare(stub.heightLimit, 360)
+            compare(room.screenHeight, 360)
+            const medium = findChild(root.Window.window.contentItem, "quality900")
+            verify(!!medium)
+            medium.click()
+            compare(room.screenHeight, 900)
+            stub.update("end", "")
+            stub.heightLimit = 0
+            room.join("https://meet.example/demo", "Аня", "")
+            compare(stub.heightLimit, 900)
+            room.setQuality(0)
+            compare(stub.heightLimit, 0)
+        }
+
+        function test_roomNameOnlyWhilePressed() {
+            const view = createTemporaryObject(meeting, root)
+            const title = findChild(view, "roomTitle")
+            const reveal = findChild(view, "revealRoom")
+            root.Window.window.requestActivate()
+            tryCompare(root.Window.window, "active", true)
+            waitForRendering(view)
+            verify(!!title && !!reveal)
+            verify(!title.text.includes(room.room))
+            mousePress(reveal)
+            compare(title.text, room.room)
+            mouseRelease(reveal)
+            verify(!title.text.includes(room.room))
+            view.chatDetached = true
+            const window = findChild(view, "chatWindow")
+            tryCompare(window, "visible", true)
+            verify(!window.title.includes(room.room))
+        }
+
+        function test_meetingDuration() {
+            const view = createTemporaryObject(meeting, root)
+            const time = findChild(view, "meetingDuration")
+            verify(!!time && time.visible)
+            tryVerify(() => time.now > 0)
+            verify(time.text.includes("с входа"))
+            const start = time.now - 3723000
+            stub.update("meeting-start", String(start))
+            compare(time.text, "1:02:03")
+            stub.update("status", "Настройка WebRTC...")
+            tryVerify(() => time.text !== "1:02:03", 2200)
+            compare(room.meetingStartedAt, start)
+            stub.update("end", "")
+            verify(!time.visible)
+            room.join("https://meet.example/demo", "Аня", "")
+            verify(time.text.includes("с входа"))
+            stub.update("meeting-start", "NaN")
+            stub.update("meeting-start", String(Date.now() + 60000))
+            verify(time.text.includes("с входа"))
+            stub.update("meeting-start", String(time.now - 90061000))
+            compare(time.text, "25:01:01")
+        }
+
+        function test_messageSound() {
+            const view = createTemporaryObject(meeting, root)
+            function receive(id, mine, history) {
+                stub.update("message", JSON.stringify({messageId: id, mine, history, text: "123", name: "Ева"}))
+            }
+            receive("a", true, false)
+            receive("b", false, true)
+            compare(view.unread, 0)
+            compare(stub.chimes, 0)
+            receive("c", false, false)
+            compare(view.unread, 1)
+            compare(stub.chimes, 1)
+            view.chatOpen = true
+            receive("d", false, false)
+            compare(view.unread, 0)
+            compare(stub.chimes, 1)
+            view.chatDetached = true
+            const window = findChild(view, "chatWindow")
+            tryCompare(window, "active", true)
+            receive("e", false, false)
+            compare(stub.chimes, 1)
+            window.showMinimized()
+            tryCompare(window, "visibility", Window.Minimized)
+            receive("f", false, false)
+            compare(stub.chimes, 2)
+            compare(view.unread, 1)
+        }
+
+        function test_reconnectKeepsMeeting() {
+            const view = createTemporaryObject(meeting, root)
+            const entered = room.joinedAt
+            const msg = {messageId: "before", actor: "guest", text: "Уже было", name: "Ева"}
+            stub.update("message", JSON.stringify(msg))
+            room.videoTile("peer:away/v1", "Тим", true)
+            room.participant({key: "peer:away", name: "Тим"})
+            room.rename("peer:away", "Тимофей")
+            room.participant({key: "peer:bob", name: "Боб"})
+            room.tiles.setProperty(room.find("peer:bob"), "gain", 42)
+            stub.update("moderator", "true")
+            view.chatOpen = true
+            tryCompare(view, "chatProgress", 1)
+            const edit = findChild(view, "chatInput")
+            edit.text = "Черновик"
+            stub.update("reconnecting", "1")
+            edit.accepted()
+            compare(edit.text, "Черновик")
+            verify(room.joined && !room.moderator)
+            stub.update("rejoined", JSON.stringify(["peer:bob", "guest"]))
+            msg.history = true
+            stub.update("message", JSON.stringify(msg))
+            compare(room.messages.count, 1)
+            compare(room.joinedAt, entered)
+            compare(room.find("peer:away"), -1)
+            compare(room.find("peer:away/v1"), -1)
+            compare(room.displayName("peer:away", "Гость"), "Гость")
+            verify(!room.reconnecting)
+            compare(room.tiles.get(room.find("peer:bob")).gain, 42)
+            edit.accepted()
+            compare(stub.sent, "Черновик")
+        }
+
+        function test_chatWindow() {
+            const view = createTemporaryObject(meeting, root)
+            const toggle = findChild(view, "toggleChat")
+            verify(!!toggle)
+            toggle.click()
+            tryCompare(view, "chatProgress", 1)
+            const edit = findChild(view, "chatInput")
+            edit.text = "Черновик"
+            findChild(view, "moveChat").click()
+            const window = findChild(view, "chatWindow")
+            tryCompare(window, "visible", true)
+            tryCompare(view, "chatProgress", 0)
+            compare(edit.Window.window, window)
+            compare(edit.text, "Черновик")
+            window.showMinimized()
+            tryCompare(window, "visibility", Window.Minimized)
+            toggle.click()
+            tryCompare(window, "visibility", Window.Windowed)
+            verify(!view.chatOpen)
+            findChild(view, "people").click()
+            tryCompare(view, "chatProgress", 1)
+            verify(view.peopleOpen && window.visible)
+            stub.update("message", JSON.stringify({messageId: "m1", mine: false, text: "Привет", name: "Ева"}))
+            tryVerify(() => !!findChild(window.contentItem, "react-m1"))
+            findChild(window.contentItem, "react-m1").click()
+            const picker = findChild(view, "reactionPicker")
+            verify(!!picker)
+            tryCompare(picker, "opened", true, 600)
+            compare(picker.parent.Window.window, window)
+            const choice = findChild(picker.contentItem, "choose-😁")
+            verify(!!choice)
+            compare(choice.Window.window, window)
+            mouseClick(choice)
+            compare(stub.reaction, "m1😁")
+            edit.accepted()
+            compare(stub.sent, "Черновик")
+            compare(edit.text, "")
+            edit.text = "Назад"
+            findChild(window.contentItem, "moveChat").click()
+            tryCompare(window, "visible", false)
+            verify(view.chatOpen && !view.peopleOpen)
+            compare(edit.Window.window, root.Window.window)
+            compare(edit.text, "Назад")
+            compare(view.unread, 0)
+            findChild(view, "moveChat").click()
+            tryCompare(view, "chatProgress", 0)
+            window.close()
+            tryCompare(window, "visible", false)
+            verify(room.joined)
+            toggle.click()
+            tryCompare(view, "chatProgress", 1)
+            compare(findChild(view, "chatInput").text, "Назад")
+            findChild(view, "moveChat").click()
+            tryCompare(window, "visible", true)
+            stub.update("end", "")
+            tryCompare(window, "visible", false)
+            compare(view.chatDraft, "")
+            verify(!view.chatDetached)
+        }
+
+        function test_reverseChat() {
+            const view = createTemporaryObject(meeting, root)
+            verify(!!view, "Component exists")
+            view.chatOpen = true
+            tryVerify(() => view.chatProgress > 0)
+            view.chatOpen = false
+            stub.update("message", JSON.stringify({mine: false, text: "123!", name: "Ева"}))
+            compare(view.unread, 1)
+            view.chatOpen = true
+            tryCompare(view, "chatProgress", 1)
+            compare(view.unread, 0)
+            view.chatOpen = false
+            tryCompare(view, "chatProgress", 0)
+        }
+
+        function test_pinAndRemove() {
+            const view = createTemporaryObject(meeting, root)
+            verify(!!view, "Component exists")
+            waitForRendering(view)
+            mouseClick(view, 650, 200)
+            tryCompare(view, "pinned", "guest")
+            room.remove("guest")
+            tryCompare(view, "pinned", "")
+            stub.update("share", "on")
+            tryCompare(room.tiles, "count", 2)
+            stub.update("share", "off")
+            tryCompare(room.tiles, "count", 1)
+        }
+
+        function test_unpinAfterChatResize() {
+            const view = createTemporaryObject(meeting, root)
+            verify(!!view, "Component exists")
+            waitForRendering(view)
+            mouseClick(view, 650, 200)
+            tryCompare(view, "pinned", "guest")
+            view.chatOpen = true
+            tryCompare(view, "chatProgress", 1)
+            mouseClick(view, 120, 200)
+            tryCompare(view, "pinned", "")
+        }
+    }
+}

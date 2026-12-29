@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+import argparse
+import os
+import re
+import subprocess
+import sys
+import time
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+ROOT = Path(__file__).resolve().parent
+LOG = ROOT / "target/video.log"
+LINE = re.compile(r"(\d+)s (.+) #(\d+)")
+ROUTE = re.compile(r"ICE (auto|TURN|TURN UDP) [01]")
+LOSS = re.compile(r"(audio uplink|screen uplink|viewer download|"
+                  r"viewer screen) loss (\d+)")
+CARGO = ["--locked", "--offline"]
+
+
+def run(*args, **kwargs):
+    return subprocess.run(args, check=True, text=True, **kwargs)
+
+
+def distribution(values: list[int]) -> str:
+    if not values:
+        return "—"
+    data = sorted(values)
+    median = data[(len(data) - 1) // 2]
+    p95 = data[(95 * len(data) - 1) // 100]
+    return f"{median}/{p95}/{data[-1]}"
+
+
+@dataclass
+class Segment:
+    start: int
+    route: str
+    counts: Counter = field(default_factory=Counter)
+    peaks: dict = field(default_factory=dict)
+    last: dict = field(default_factory=dict)
+    audio_peak: tuple[int, int] = (0, 0)
+    queue: list = field(default_factory=list)
+    acked: list = field(default_factory=list)
+    retries: list = field(default_factory=list)
+    target: list = field(default_factory=list)
+
+    def add(self, t: int, event: str, delta: int) -> None:
+        if match := LOSS.fullmatch(event):
+            name, number = match.groups()
+            self.last[name] = t
+            self.peaks[name] = max(self.peaks.get(name, 0), int(number))
+        elif match := re.fullmatch(r"screen TCP unsent bytes (\d+)", event):
+            self.queue.append(int(match[1]))
+        elif match := re.fullmatch(r"screen TCP acked kbps (\d+)", event):
+            self.acked.append(int(match[1]))
+        elif match := re.fullmatch(
+                r"screen TCP retransmit percent (\d+)", event):
+            self.retries.append(int(match[1]))
+        elif match := re.fullmatch(r"screen target kbps (\d+)", event):
+            self.target.append(int(match[1]))
+        elif match := re.fullmatch(r"screen deferred (\d+)", event):
+            self.counts["deferred"] += int(match[1]) * delta
+        elif event.startswith("ICE connection state change from "):
+            if " to failed(" in event:
+                self.counts["ICE failed"] += delta
+        else:
+            self.counts[event] += delta
+            if event == "audio RTP lost" and delta > self.audio_peak[0]:
+                self.audio_peak = delta, t
+            if event == "audio Opus PLC" and delta:
+                self.last[event] = t
+
+    def show(self, end: int) -> None:
+        c = self.counts
+        lost = c["audio RTP lost"]
+        total = lost + c["audio RTP released"]
+        ratio = f"{lost}/{total} ({100 * lost / total:.2f}%)" if total else "—"
+        print(f"{self.start}–{end} с  {self.route}  "
+              f"ICE failed {c['ICE failed']}  STUN 403 {c['STUN 403']}")
+        print(f"  Входящий звук, потери {ratio}, "
+              f"опоздали {c['audio RTP late']}, PLC {c['audio Opus PLC']}")
+        details = []
+        if lost:
+            peak, t = self.audio_peak
+            details.append(f"пик за замер {peak} на {t} с")
+        if "audio Opus PLC" in self.last:
+            details.append(f"последняя PLC на {self.last['audio Opus PLC']} с")
+        for key in ("Opus skipped", "PCM dropped", "Pulse underflow",
+                    "Pulse discontinuity", "error"):
+            if count := c["audio " + key]:
+                details.append(f"{key} {count}")
+        if details:
+            print("  " + ", ".join(details))
+        for key in ("audio uplink", "screen uplink", "viewer download",
+                    "viewer screen"):
+            if key in self.last:
+                print(f"  {key}  максимум {self.peaks[key]}%, "
+                      f"последний отчёт на {self.last[key]} с")
+        if self.target or c["deferred"] or c["outgoing screen encoded"]:
+            rate = (f"{min(self.target)}–{max(self.target)} кбит/с"
+                    if self.target else "—")
+            print(f"  Экран, цель {rate}, "
+                  f"закодировано ~{c['outgoing screen encoded']}, "
+                  f"сброшено ~{c['outgoing screen dropped']}")
+            if self.queue or c["deferred"]:
+                print(f"  Пропущено при перегрузке ~{c['deferred']}")
+        if self.queue:
+            print("  Очередь TCP, байт p50/p95/max",
+                  distribution(self.queue))
+        if self.acked:
+            print("  TCP подтверждено, кбит/с p50/p95/max",
+                  distribution(self.acked), "повторы, % p50/p95/max",
+                  distribution(self.retries))
+        if c["ICE TCP fallback 1"]:
+            print("  Попыток перейти на UDP", c["ICE TCP fallback 1"])
+        if c["RTCP sequence correction 1"]:
+            print("  Поправок RTCP", c["RTCP sequence correction 1"])
+
+
+def report(path: Path, last: int) -> None:
+    rows = []
+    with path.open(encoding="utf-8", errors="replace") as log:
+        for line in log:
+            if match := LINE.fullmatch(line.rstrip()):
+                t, event, count = match.groups()
+                if event == "start":
+                    rows.clear()
+                rows.append((int(t), event, int(count)))
+    if not rows:
+        raise SystemExit("Нет событий diagnose-video")
+    end = rows[-1][0]
+    since = max(0, end - last) if last else 0
+    segment = Segment(since, "—")
+    counts = Counter()
+    for t, event, count in rows:
+        delta = count - counts[event]
+        counts[event] = count
+        if mode := ROUTE.fullmatch(event):
+            if t >= since and segment.route != "—":
+                segment.show(t)
+            segment = Segment(max(t, since), mode[1])
+        elif t >= since:
+            segment.add(t, event, max(0, delta))
+    segment.show(end)
+
+
+def client_stats(output: str):
+    lines = iter(output.splitlines())
+    for line in lines:
+        if '"jitsi-native",pid=' not in line:
+            continue
+        inode = re.search(r"\bino:(\d+)", line)
+        if inode:
+            yield inode[1], next(lines, "")
+
+
+def udp_drops(output: str):
+    for key, line in client_stats(output):
+        if dropped := re.search(r",d(\d+)\)", line):
+            yield key, int(dropped[1])
+
+
+def sockets(output: str):
+    for key, line in client_stats(output):
+        stats = dict(re.findall(r"(\w+):(\d+)", line))
+        if "bytes_sent" in stats:
+            yield (
+                key, int(stats["bytes_sent"]),
+                int(stats.get("bytes_retrans", 0)),
+                int(stats.get("notsent", 0)),
+            )
+
+
+def live(seconds: int) -> None:
+    samples = {}
+    before = dict(udp_drops(run("ss", "-uanpHem", capture_output=True).stdout))
+    started = time.monotonic()
+    for index in range(seconds * 4 + 1):
+        delay = started + index / 4 - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+        output = run("ss", "-tinpHe", capture_output=True).stdout
+        for key, sent, retrans, queued in sockets(output):
+            samples.setdefault(key, []).append((sent, retrans, queued))
+    after = dict(udp_drops(run("ss", "-uanpHem", capture_output=True).stdout))
+    if not samples and not after:
+        raise SystemExit("Сокеты Jitsi не видны в этом сеансе")
+    for key, total in after.items():
+        delta = total - before[key] if key in before else "—"
+        print(f"UDP  отброшено ядром за замер {delta}, всего {total}")
+    for rows in samples.values():
+        sent = rows[-1][0] - rows[0][0]
+        retries = rows[-1][1] - rows[0][1]
+        queue = distribution([row[2] for row in rows])
+        print(f"TCP  n={len(rows)}  отправлено {sent} Б, "
+              f"повторно {retries} Б, очередь p50/p95/max {queue} Б")
+
+
+def check(pattern: str | None) -> None:
+    if not pattern:
+        run(sys.executable, "-B", "-m", "unittest", "discover",
+            "-s", "tests", "-p", "test_diagnostics.py")
+        for name in ("diagnose", "diagnose-audio", "diagnose-video"):
+            run("bash", name + ".sh", "--check")
+        run("cargo", "fmt", "--check")
+        run("clang-format", "--dry-run", "--Werror", "src/media.cpp",
+            "src/media_socket.h", "tests/tcp-queue.cpp")
+        run("cargo", "clippy", *CARGO, "--all-targets", "--", "-D",
+            "warnings")
+    filters = [pattern] if pattern else []
+    run("cargo", "test", "--release", *CARGO, *filters, "--",
+        "--include-ignored", "--test-threads=1")
+
+
+def queue_test() -> None:
+    flags = run("pkg-config", "--cflags", "--libs", "nice", "gstreamer-1.0",
+                capture_output=True).stdout.split()
+    with TemporaryDirectory(prefix="jitsi-queue-") as directory:
+        test = Path(directory) / "queue-test"
+        run("c++", "-std=c++17", "tests/tcp-queue.cpp", "-o", test, *flags)
+        run(test, timeout=8)
+
+
+def build() -> None:
+    run("cargo", "build", "--release", *CARGO)
+    with TemporaryDirectory(prefix="jitsi-smoke-") as home:
+        env = dict(os.environ, XDG_CONFIG_HOME=home, XDG_DATA_HOME=home,
+                   XDG_CACHE_HOME=home, QT_QPA_PLATFORM="offscreen",
+                   QT_QUICK_BACKEND="software")
+        try:
+            run("target/release/jitsi-native", env=env, timeout=4)
+        except subprocess.TimeoutExpired:
+            print("Клиент запустился и проработал 4 с")
+            return
+        raise SystemExit("Клиент завершился при запуске")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Диагностика Jitsi Native")
+    actions = parser.add_subparsers(dest="action", required=True)
+    logs = actions.add_parser("report", help="сводка video.log по маршрутам")
+    logs.add_argument("path", nargs="?", type=Path, default=LOG)
+    logs.add_argument("--last", type=int, default=0, metavar="SECONDS")
+    tcp = actions.add_parser("live", help="очереди TCP и потери UDP локально")
+    tcp.add_argument("seconds", type=int, nargs="?", default=10)
+    tests = actions.add_parser("check", help="все проверки или тест по имени")
+    tests.add_argument("pattern", nargs="?")
+    actions.add_parser("queue", help="проверка очереди libnice на loopback")
+    actions.add_parser("nvenc", help="сравнение NVENC на тестовом видео")
+    actions.add_parser("build", help="собрать release и проверить запуск")
+    args = parser.parse_args()
+    if args.action == "report":
+        if args.last < 0:
+            parser.error("--last должен быть неотрицательным")
+        report(args.path, args.last)
+        return
+    os.chdir(ROOT)
+    if args.action == "live":
+        if not 1 <= args.seconds <= 600:
+            parser.error("Время замера от 1 до 600 секунд")
+        live(args.seconds)
+    elif args.action == "queue":
+        queue_test()
+    elif args.action == "build":
+        build()
+    elif args.action == "nvenc":
+        run(sys.executable, "-B", "benchmark-video.py", "--nvenc")
+    elif args.action == "check":
+        if args.pattern and not re.fullmatch(r"[\w:]+", args.pattern):
+            parser.error("Укажите имя теста")
+        check(args.pattern)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except subprocess.CalledProcessError as error:
+        raise SystemExit(error.stderr or error.returncode) from error
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise SystemExit(str(error)) from error

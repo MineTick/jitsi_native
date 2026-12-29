@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Jitsi Native
+GenericName=Video Conferencing
+GenericName[ru]=Видеоконференции
+Comment=Join a Jitsi Meet conference
+Comment[ru]=Подключиться к встрече Jitsi Meet
+Exec=jitsi-native
+Icon=jitsi-native
+Terminal=false
+Categories=Network;VideoConference;
+Keywords=Jitsi;Meet;Video;Calls;
+Keywords[ru]=Jitsi;Meet;Видео;Встречи;Звонки;

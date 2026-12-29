@@ -1,0 +1,214 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+
+ActionButton {
+    id: root
+    required property var session
+    property double deadline: 0
+    property int seconds: 0
+    property var samples: ({})
+    property double previousTime: 0
+    property var streams: []
+    property string rtt: "-"
+    property string outgoing: ""
+    property bool sendingRed: session.codec.red ?? false
+    readonly property string countdown: Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0")
+    objectName: "meetingTools"
+    flat: !seconds
+    text: seconds ? countdown : ""
+    icon { source: "../icons/stats.svg"; color: "white"; width: 21; height: 21 }
+    Accessible.name: qsTr("Статистика и таймер")
+    ToolTip.visible: hovered
+    ToolTip.text: Accessible.name
+    onClicked: panel.open()
+
+    function tick(now) {
+        seconds = Math.max(0, Math.ceil((deadline - now) / 1000))
+        if (deadline && !seconds) {
+            deadline = 0
+            session.notice(qsTr("Время встречи истекло"))
+        }
+    }
+
+    Timer {
+        running: root.deadline > 0
+        repeat: true
+        interval: 500
+        onTriggered: root.tick(Date.now())
+    }
+    Timer {
+        running: panel.visible
+        interval: 1000
+        repeat: true
+        triggeredOnStart: true
+        onTriggered: root.session.backend.stats()
+    }
+
+    function updateStats(report, now) {
+        const elapsed = now - previousTime
+        const current = {}
+        const rows = []
+        rtt = report.rtt === undefined ? "-" : report.rtt + qsTr(" мс")
+        sendingRed = report.red ?? session.codec.red ?? false
+        const s = report.send
+        outgoing = s ? qsTr("Ваш экран · %1 · %2p · %3 кадр/с · %4 кбит/с (цель %5)")
+            .arg(s.codec).arg(s.height).arg(s.fps).arg(s.kbps).arg(s.target)
+            + "\n" + qsTr("Кодирование %1 мс · Потери до моста %2")
+            .arg(s.encodeMs ?? "-").arg(s.loss === undefined ? "-" : s.loss.toFixed(1) + "%") : ""
+        for (const stream of report.streams) {
+            const index = session.find(stream.key)
+            if (index < 0)
+                continue
+            const peer = session.tiles.get(index)
+            const prev = samples[stream.ssrc]
+            const total = stream.packets + stream.lost
+            const rate = prev && prev.key === stream.key && elapsed > 0 && stream.bytes >= prev.bytes
+                ? Math.round((stream.bytes - prev.bytes) * 8 / elapsed) + qsTr(" кбит/с") : "-"
+            const lost = total > 0 ? (stream.lost * 100 / total).toFixed(1) + "%" : "-"
+            const jitter = stream.jitter === undefined ? "-" : stream.jitter + qsTr(" мс")
+            const latency = now - peer.rttTime < 15000 ? peer.rtt + qsTr(" мс") : "-"
+            const kind = stream.kind === "audio" ? qsTr("Звук") : stream.kind === "screen" ? qsTr("Экран") : qsTr("Камера")
+            rows.push({title: session.displayName(peer.key, peer.name), kind, rate, lost, jitter, latency})
+            current[stream.ssrc] = {key: stream.key, bytes: stream.bytes}
+        }
+        streams = rows
+        samples = current
+        previousTime = now
+    }
+
+    Connections {
+        target: root.session
+        enabled: panel.visible
+        function onStatistics(report) { root.updateStats(report, Date.now()) }
+    }
+
+    PanelDialog {
+        id: panel
+        width: Math.min(646, parent.width - 32)
+        padding: 22
+        onClosed: {
+            root.samples = ({})
+            root.streams = []
+            root.rtt = "-"
+            root.outgoing = ""
+        }
+        contentItem: ColumnLayout {
+            spacing: 12
+            RowLayout {
+                Label {
+                    text: qsTr("Статистика связи")
+                    color: "white"
+                    font.pixelSize: 20
+                    font.weight: Font.DemiBold
+                    Layout.fillWidth: true
+                }
+                IconButton { iconName: "close"; text: qsTr("Закрыть"); onClicked: panel.close() }
+            }
+            Label {
+                readonly property var cfg: root.session.codec
+                text: qsTr("Ваш RTT до моста · %1").arg(root.rtt)
+                    + (cfg.bitrate ? "     Opus " + cfg.bitrate / 1000 + qsTr(" кбит/с") +
+                        (cfg.stereo ? qsTr(" · стерео") : qsTr(" · моно")) + (cfg.red ? (root.sendingRed ? " · RED" : qsTr(" · RED в резерве")) : "") : "")
+                color: "#99bbf3"
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+            }
+            Label {
+                text: root.outgoing
+                visible: text.length > 0
+                textFormat: Text.PlainText
+                color: "#b1e3cc"
+                font.pixelSize: 14
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+            }
+            component Line: RowLayout {
+                id: line
+                required property var dataRow
+                property color tint: "#eeeeee"
+                spacing: 6
+                Repeater {
+                    model: [line.dataRow.title, line.dataRow.kind, line.dataRow.rate,
+                            line.dataRow.lost, line.dataRow.jitter, line.dataRow.latency]
+                    delegate: Label {
+                        required property string modelData
+                        required property int index
+                        text: modelData
+                        textFormat: Text.PlainText
+                        font.pixelSize: 14
+                        color: line.tint
+                        elide: Text.ElideRight
+                        horizontalAlignment: index > 1 ? Text.AlignRight : Text.AlignLeft
+                        Layout.fillWidth: index === 0
+                        Layout.preferredWidth: index === 2 ? 110 : index ? 74 : 100
+                    }
+                }
+            }
+            Line {
+                tint: "#bfc1d8"
+                dataRow: ({title: qsTr("Участник"), kind: qsTr("Поток"), rate: qsTr("Приём"),
+                           lost: qsTr("Потери"), jitter: qsTr("Джиттер"), latency: "RTT"})
+                Layout.fillWidth: true
+            }
+            ListView {
+                id: table
+                clip: true
+                model: root.streams.length
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(190, Math.max(70, panel.parent.height - (root.outgoing ? 385 : 330)))
+                ScrollBar.vertical: ScrollBar {}
+                delegate: Line {
+                    required property int index
+                    dataRow: root.streams[index] ?? ({})
+                    height: 32
+                    width: table.width
+                }
+                Label {
+                    anchors.centerIn: parent
+                    visible: !table.count
+                    text: qsTr("Пока нет входящих потоков")
+                    color: "#bfc1d8"
+                }
+            }
+            Label {
+                text: qsTr("RTT участника до моста виден, если его клиент передаёт данные.")
+                color: "#bfc1d8"
+                font.pixelSize: 14
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+            }
+            Rectangle { implicitHeight: 1; color: "#3d3d3d"; Layout.fillWidth: true }
+            RowLayout {
+                Label {
+                    text: qsTr("Мой таймер")
+                    color: "white"
+                    font.weight: Font.DemiBold
+                    Layout.fillWidth: true
+                }
+                Label { visible: !!root.seconds; text: root.countdown; color: "#99bbf3" }
+                SpinBox {
+                    id: minutes
+                    visible: !root.seconds
+                    from: 1
+                    to: 720
+                    value: 30
+                    editable: true
+                    palette { base: "#292c44"; button: "#333651"; text: "white"; buttonText: "white"; dark: "#cccaff" }
+                    Accessible.name: qsTr("Минуты")
+                }
+                Label { visible: minutes.visible; text: qsTr("мин"); color: "#bfc1d8" }
+                ActionButton {
+                    objectName: "toggleTimer"
+                    text: root.seconds ? qsTr("Остановить") : qsTr("Запустить")
+                    onClicked: {
+                        const now = Date.now()
+                        root.deadline = root.seconds ? 0 : now + minutes.value * 60000
+                        root.tick(now)
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,728 @@
+use tokio::sync::mpsc;
+
+#[cxx::bridge]
+pub mod ffi {
+    #[derive(Clone, Copy, Default)]
+    struct AudioOptions {
+        bitrate: u32,
+        stereo: bool,
+        red: bool,
+    }
+
+    struct AudioChange {
+        input: bool,
+        output: bool,
+    }
+
+    unsafe extern "C++" {
+        include!("jitsi-native/src/native.h");
+        type Media;
+        fn init_gst();
+        fn audio_devices() -> String;
+        fn audio_options() -> AudioOptions;
+        fn save_audio_devices(
+            input: &str,
+            output: &str,
+            sounds: bool,
+            chat_sounds: bool,
+            options: AudioOptions,
+        ) -> Result<AudioChange>;
+        fn volume(self: Pin<&mut Media>, ssrc: u32, percent: u32);
+        fn stats(self: Pin<&mut Media>);
+        fn adapt(self: Pin<&mut Media>, viewer_limit: u8, try_udp: bool) -> bool;
+        #[allow(dead_code)]
+        fn test_feedback(self: Pin<&mut Media>) -> Result<()>;
+        #[allow(dead_code)]
+        fn test_video_recovery(events: &mut Events) -> Result<()>;
+        fn play_sound(wav: &[u8], chat: bool);
+        fn save_download(path: &str, data: &[u8]) -> bool;
+        fn preview_image(data: &[u8]) -> String;
+        fn update_audio(self: Pin<&mut Media>, change: AudioChange);
+        fn recalculate_latency(self: Pin<&mut Media>);
+        fn new_media(events: Box<Events>) -> UniquePtr<Media>;
+        fn enable_h264(self: Pin<&mut Media>, level: u8, extra_vp8: u8) -> bool;
+        fn enable_desktop(self: Pin<&mut Media>, pt: u8, hevc: bool, send: bool) -> bool;
+        fn track(
+            self: Pin<&mut Media>,
+            video: bool,
+            pt: u8,
+            ssrc: u32,
+            opus_bitrate: u32,
+            stereo: bool,
+            red: u8,
+        ) -> Result<()>;
+        fn negotiate(self: Pin<&mut Media>, offer: &str) -> Result<String>;
+        #[allow(dead_code)]
+        fn test_offer(self: Pin<&mut Media>) -> Result<String>;
+        #[allow(dead_code)]
+        fn answer(self: Pin<&mut Media>, sdp: &str) -> Result<()>;
+        fn candidate(self: Pin<&mut Media>, index: u32, value: &str);
+        fn capture(self: Pin<&mut Media>, video: bool, enabled: bool) -> Result<()>;
+        fn quality(self: Pin<&mut Media>, height: u32);
+        fn refresh_screen(self: Pin<&mut Media>);
+        #[allow(dead_code)]
+        fn frame_height(id: u32, width: i32, height: i32) -> i32;
+        #[allow(dead_code)]
+        fn test_sources(
+            self: Pin<&mut Media>,
+            network: bool,
+            audio_ssrc: u32,
+            desktop_ssrc: u32,
+            screen_fps: u32,
+        ) -> Result<()>;
+        #[allow(dead_code)]
+        fn test_microphone(self: Pin<&mut Media>) -> Result<()>;
+        #[allow(dead_code)]
+        fn test_red(self: Pin<&mut Media>, network: bool) -> Result<()>;
+        fn ice_server(self: Pin<&mut Media>, uri: &str, relay_only: bool) -> Result<()>;
+        fn screen(
+            self: Pin<&mut Media>,
+            fd: i32,
+            node: u32,
+            serial: u64,
+            enabled: bool,
+        ) -> Result<()>;
+    }
+    extern "Rust" {
+        type Events;
+        fn notify(self: &Events, kind: &str, id: u32, value: &str);
+    }
+}
+
+pub struct Event {
+    pub kind: String,
+    pub id: u32,
+    pub value: String,
+}
+
+pub struct Events(pub mpsc::UnboundedSender<Event>);
+
+pub fn sound(player: &mut tokio::task::JoinSet<()>, name: &str) {
+    let wav: &[u8] = match name {
+        "joined" => include_bytes!("../sounds/joined.wav"),
+        "left" => include_bytes!("../sounds/left.wav"),
+        "message" => include_bytes!("../sounds/incomingMessage.wav"),
+        _ => return,
+    };
+    // Coalesce bursts within each notification channel
+    if let Some(Err(error)) = player.try_join_next() {
+        eprintln!("Не удалось воспроизвести уведомление: {error}");
+    }
+    if player.is_empty() {
+        let chat = name == "message";
+        player.spawn_blocking(move || ffi::play_sound(wav, chat));
+    }
+}
+
+impl Events {
+    fn notify(&self, kind: &str, id: u32, value: &str) {
+        let _ = self.0.send(Event {
+            kind: kind.into(),
+            id,
+            value: value.into(),
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jingle::{Desktop, Offer, Track};
+    use anyhow::Result;
+    use std::time::Duration;
+
+    #[test]
+    fn late_video_and_stalled_decoder() -> Result<()> {
+        ffi::init_gst();
+        let (tx, _) = mpsc::unbounded_channel();
+        Ok(ffi::test_video_recovery(&mut Events(tx))?)
+    }
+
+    #[tokio::test]
+    async fn jingle_and_local_capture() -> Result<()> {
+        negotiate(false, false, 0).await?;
+        negotiate(false, true, 0).await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires H.264 plugins"]
+    async fn h264_capture() -> Result<()> {
+        negotiate(false, false, 40).await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires H.264 plugins and NVENC or VA-API"]
+    async fn hardware_screen_capture() -> Result<()> {
+        let codec = roundtrip(false, false, 40, None).await?;
+        assert!(
+            matches!(codec.as_str(), "H.264 / nvh264enc" | "H.264 / vah264enc"),
+            "{codec}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local UDP sockets"]
+    async fn encrypted_video_roundtrip() -> Result<()> {
+        negotiate(true, false, 0).await?;
+        negotiate(true, true, 0).await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires H.264 plugins and local UDP sockets"]
+    async fn encrypted_h264_roundtrip() -> Result<()> {
+        negotiate(true, false, 31).await?;
+        negotiate(true, true, 40).await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires VP9 plugins and local UDP sockets"]
+    async fn encrypted_vp9_roundtrip() -> Result<()> {
+        roundtrip(
+            true,
+            false,
+            0,
+            Some(Desktop {
+                pt: 101,
+                hevc: false,
+            }),
+        )
+        .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires HEVC NVENC, HEVC decoder and local UDP sockets"]
+    async fn encrypted_hevc_roundtrip() -> Result<()> {
+        roundtrip(
+            true,
+            false,
+            0,
+            Some(Desktop {
+                pt: 101,
+                hevc: true,
+            }),
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn negotiate(network: bool, enhanced: bool, h264: u8) -> Result<()> {
+        roundtrip(network, enhanced, h264, None).await?;
+        Ok(())
+    }
+
+    async fn roundtrip(
+        network: bool,
+        enhanced: bool,
+        h264: u8,
+        mode: Option<Desktop>,
+    ) -> Result<String> {
+        ffi::init_gst();
+        let options = ffi::AudioOptions {
+            bitrate: 96000,
+            stereo: enhanced,
+            red: enhanced,
+        };
+        let (a, mut a_rx) = mpsc::unbounded_channel();
+        let (b, mut b_rx) = mpsc::unbounded_channel();
+        let mut caller = ffi::new_media(Box::new(Events(a)));
+        let mut client = ffi::new_media(Box::new(Events(b)));
+        let mut source = Offer {
+            desktop: mode,
+            h264,
+            extra_vp8: if h264 != 0 { 101 } else { 0 },
+            opus_bitrate: crate::jingle::OPUS_BITRATE,
+            stereo: enhanced,
+            red: if enhanced { 112 } else { 0 },
+            sdp: String::new(),
+            candidates: Vec::new(),
+            tracks: Vec::new(),
+        };
+        if h264 != 0 {
+            assert!(caller.pin_mut().enable_h264(h264, source.extra_vp8));
+            assert!(client.pin_mut().enable_h264(h264, source.extra_vp8));
+        }
+        if let Some(m) = mode {
+            assert!(caller.pin_mut().enable_desktop(m.pt, m.hevc, false));
+            assert!(client.pin_mut().enable_desktop(m.pt, m.hevc, true));
+        }
+        for (kind, pt, ssrc) in [("audio", 111, 1234), ("video", 100, 5678)] {
+            caller.pin_mut().track(
+                kind == "video",
+                pt,
+                ssrc,
+                source.opus_bitrate,
+                source.stereo,
+                source.red,
+            )?;
+            source.tracks.push(Track {
+                kind,
+                name: format!("{kind}{}", source.tracks.len()),
+                pt,
+                ssrc,
+            });
+        }
+        let sdp = caller.pin_mut().test_offer()?.replace(
+            "a=rtpmap:101 VP8/90000\r\n",
+            "a=rtpmap:101 VP8/90000\r\na=rtcp-fb:101 nack\r\n",
+        );
+        let data = source.accept(&sdp.replace("m=video 0 ", "m=video 9 "), "test")?;
+        let xml = format!("<jingle>{data}</jingle>");
+        let desktop_codec = match mode {
+            Some(m) if m.hevc => "h265",
+            Some(_) => "vp9",
+            None => "",
+        };
+        let offer = Offer::parse_video(
+            roxmltree::Document::parse(&xml)?.root_element(),
+            options,
+            h264 != 0,
+            desktop_codec,
+        )?;
+        let check_codecs = |side: &Offer| {
+            assert_eq!(side.red, source.red);
+            assert_eq!(side.h264, source.h264);
+            assert_eq!(side.extra_vp8, source.extra_vp8);
+            assert_eq!(side.desktop, mode);
+        };
+        check_codecs(&offer);
+        for t in &offer.tracks {
+            client.pin_mut().track(
+                t.kind == "video",
+                t.pt,
+                t.ssrc,
+                offer.opus_bitrate,
+                offer.stereo,
+                offer.red,
+            )?;
+        }
+        let answer = client.pin_mut().negotiate(&offer.sdp)?;
+        if offer.extra_vp8 != 0 {
+            assert!(answer.lines().any(|l| l == "a=rtcp-fb:101 nack"));
+            assert!(!answer.contains("a=rtcp-fb:101 nack pli"));
+        }
+        let accept = offer.accept(&answer, "client")?;
+        let xml = format!("<jingle>{accept}</jingle>");
+        let doc = roxmltree::Document::parse(&xml)?;
+        let fingerprint = answer
+            .lines()
+            .find_map(|s| s.strip_prefix("a=fingerprint:sha-256 "))
+            .unwrap();
+        let fingerprints: Vec<_> = doc
+            .descendants()
+            .filter(|n| n.has_tag_name("fingerprint"))
+            .filter_map(|n| n.text())
+            .collect();
+        assert_eq!(fingerprints.len(), 2);
+        for value in fingerprints {
+            assert_eq!(value.len(), 95, "unexpected bytes in DTLS fingerprint");
+            assert_eq!(value, fingerprint);
+        }
+        assert!(accept.contains("client-a0") && accept.contains("client-v0"));
+        let remote = Offer::parse_video(doc.root_element(), options, h264 != 0, desktop_codec)?;
+        check_codecs(&remote);
+        if mode.is_some() {
+            assert!(remote.candidates.is_empty());
+        }
+        assert_eq!(accept.contains("sprop-stereo"), enhanced);
+        caller.pin_mut().answer(&remote.sdp)?;
+        for (index, candidate) in &offer.candidates {
+            client.pin_mut().candidate(*index, candidate);
+        }
+        for (index, candidate) in &remote.candidates {
+            caller.pin_mut().candidate(*index, candidate);
+        }
+        let camera = offer.tracks[1].ssrc;
+        let desktop = !camera;
+        let speaker = offer.tracks[0].ssrc;
+        client
+            .pin_mut()
+            .volume(speaker, if enhanced { 50 } else { 100 });
+        client.pin_mut().volume(!speaker, 0);
+        let screen_fps = if enhanced { 24 } else { 60 };
+        let portrait = network && enhanced && h264 == 0;
+        let constrained = network && h264 == 0 && !enhanced;
+        let limit = if constrained { 35 } else { 100 };
+        if network {
+            client.pin_mut().quality(if portrait { 900 } else { 1080 });
+            client.pin_mut().adapt(limit, false);
+        }
+        client
+            .pin_mut()
+            .test_sources(network, offer.tracks[0].ssrc, desktop, screen_fps)?;
+        let screen = offer.screen("client")?;
+        let doc = roxmltree::Document::parse(&screen)?;
+        let stream = doc
+            .descendants()
+            .find(|c| c.has_tag_name("source"))
+            .unwrap();
+        assert_eq!(stream.attribute("ssrc").unwrap().parse::<u32>()?, desktop);
+        assert_eq!(stream.attribute("name"), Some("client-v1"));
+        let mut received = [false; 2];
+        let mut first_screen = None;
+        let mut timestamps = Vec::new();
+        let mut opus_bytes = 0;
+        let mut screen_stamps = Vec::new();
+        let mut screen_layers = Vec::new();
+        let mut final_frames = 0;
+        let mut idle_refresh = None;
+        const HEIGHTS: [i32; 6] = [720, 360, 900, 1080, 720, 1080];
+        let mut heights = HEIGHTS.into_iter().peekable();
+        let mut decoded = Vec::new();
+        let mut played = 0;
+        let mut output_peak = 0;
+        let mut voices = Vec::new();
+        let mut latency_updated = false;
+        let mut peak = 0;
+        let mut stopped = None::<tokio::time::Instant>;
+        let mut outgoing = None;
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        let mut feedback = !network;
+        let mut download_report = !constrained;
+        tokio::time::timeout(Duration::from_secs(12), async {
+            loop {
+                let (i, event) = tokio::select! {
+                    Some(e)=a_rx.recv()=>(0,e),
+                    Some(e)=b_rx.recv()=>(1,e),
+                    _=tick.tick(), if network && (!feedback || !download_report) => {
+                        feedback |= client.pin_mut().adapt(limit, false);
+                        caller.pin_mut().adapt(100, false);
+                        continue;
+                    }
+                };
+                match event.kind.as_str() {
+                    "video-loss" if i == 0 && event.id == desktop => {
+                        assert!(event.value.parse::<u8>()? <= 100);
+                        download_report = true;
+                    }
+                    "latency" if i == 0 => caller.pin_mut().recalculate_latency(),
+                    "latency" => {
+                        client.pin_mut().recalculate_latency();
+                        latency_updated = true;
+                    }
+                    // JVB learns the client address from ICE checks
+                    "ice" if i == 1 && mode.is_some() => continue,
+                    "ice" => {
+                        let xml =
+                            offer.trickle(&answer, event.id as usize, [event.value.as_str()])?;
+                        let doc = roxmltree::Document::parse(&xml)?;
+                        assert_eq!(
+                            doc.descendants()
+                                .find(|c| c.has_tag_name("fingerprint"))
+                                .and_then(|n| n.text()),
+                            Some(fingerprint)
+                        );
+                        let candidate = crate::jingle::candidate(
+                            doc.descendants()
+                                .find(|c| c.has_tag_name("candidate"))
+                                .unwrap(),
+                        )?;
+                        let peer = if i == 0 { &mut client } else { &mut caller };
+                        peer.pin_mut().candidate(event.id, &candidate);
+                    }
+                    "ice-failed" => anyhow::bail!("ICE connection failed"),
+                    "stats" if i == 1 => {
+                        let report: serde_json::Value = serde_json::from_str(&event.value)?;
+                        outgoing = Some(report["send"].clone());
+                    }
+                    "played" => {
+                        played += 1;
+                        output_peak = output_peak.max(event.id);
+                    }
+                    "opus-bytes" => opus_bytes += event.id,
+                    "screen-layer" => {
+                        if event.id == 1 {
+                            assert_eq!(event.value, "disposable");
+                        }
+                        screen_layers.push(event.id);
+                    }
+                    "voice" => {
+                        assert!((1..=100).contains(&event.value.parse::<u8>()?));
+                        voices.push(event.id);
+                    }
+                    "error" | "device" => anyhow::bail!("{}", event.value),
+                    "rtp" if event.id == offer.tracks[0].ssrc => {
+                        timestamps.push(event.value.parse::<u32>()?)
+                    }
+                    "rtp" if event.id == desktop => {
+                        let stamp = event.value.parse::<u32>()?;
+                        if screen_stamps.last() != Some(&stamp) {
+                            screen_stamps.push(stamp);
+                            if let Some(request) = idle_refresh.take() {
+                                assert!(
+                                    stamp.wrapping_sub(request) <= 11_251,
+                                    "idle repeat filter delayed a screen refresh"
+                                );
+                            }
+                            if !network && enhanced && screen_stamps.len() <= 3 {
+                                client.pin_mut().refresh_screen();
+                            }
+                            if !network && screen_stamps.len() == 12 {
+                                let step = 90_000 / screen_fps.min(30);
+                                for pair in screen_stamps.windows(2) {
+                                    let delta = pair[1].wrapping_sub(pair[0]);
+                                    assert!(
+                                        delta.abs_diff(step) <= 1,
+                                        "screen RTP step {delta}, expected {step}"
+                                    );
+                                }
+                                if !enhanced {
+                                    client.pin_mut().refresh_screen();
+                                }
+                            }
+                        }
+                    }
+                    "tone" if !network || i == 0 => {
+                        peak = peak.max(event.id);
+                        decoded.push(event.value.parse::<u64>()?);
+                    }
+                    "rtp" | "frame"
+                        if (event.kind == "frame"
+                            && (i == 0 || !network && event.id == desktop))
+                            || (event.kind == "rtp" && !network && event.id == camera) =>
+                    {
+                        if event.id == camera {
+                            if stopped.is_some_and(|t| t.elapsed() >= Duration::from_millis(400)) {
+                                break;
+                            }
+                            received[0] = true;
+                        } else if event.id == desktop {
+                            if portrait {
+                                assert_eq!(ffi::frame_height(u32::MAX, 300, 900), 517);
+                                assert_eq!(ffi::frame_height(desktop, 0, 0), 900);
+                            }
+                            if !network && heights.len() == HEIGHTS.len() {
+                                let earliest = if enhanced { 7 } else { 12 };
+                                assert!(
+                                    (earliest..25).contains(&screen_stamps.len()),
+                                    "unexpected refresh at frame {}",
+                                    screen_stamps.len()
+                                );
+                                let span =
+                                    screen_stamps.last().unwrap().wrapping_sub(screen_stamps[0]);
+                                assert!(
+                                    span / ((screen_stamps.len() - 1) as u32) < 4000,
+                                    "screen below 22.5 fps"
+                                );
+                            }
+                            assert!(
+                                network || heights.len() != HEIGHTS.len() || timestamps.len() < 105,
+                                "late viewer missed two seconds of screen video"
+                            );
+                            assert!(
+                                network
+                                    || stopped
+                                        .is_none_or(|t| t.elapsed() < Duration::from_millis(300)),
+                                "desktop still sending"
+                            );
+                            if let Some(&height) = heights.peek().filter(|_| !network) {
+                                if ffi::frame_height(desktop, 0, 0) != height {
+                                    continue;
+                                }
+                                if heights.len() == 1 {
+                                    final_frames += 1;
+                                    let last = *screen_stamps.last().unwrap();
+                                    let span = last.wrapping_sub(screen_stamps[0]);
+                                    let end = if enhanced { 405_000 } else { 150_000 };
+                                    if final_frames < 4 || span < end {
+                                        continue;
+                                    }
+                                    let count = |range: std::ops::Range<u32>| {
+                                        screen_stamps
+                                            .iter()
+                                            .map(|t| t.wrapping_sub(screen_stamps[0]))
+                                            .filter(|t| range.contains(t))
+                                            .count()
+                                    };
+                                    let recent = count(90_000..150_000);
+                                    let expected = if enhanced { 4..=7 } else { 12..=15 };
+                                    assert!(
+                                        expected.contains(&recent),
+                                        "motion cadence: {recent} frames in 2/3 s"
+                                    );
+                                    if enhanced {
+                                        let idle = count(315_000..405_000);
+                                        assert!(
+                                            (3..=5).contains(&idle),
+                                            "static screen sent {idle} copies per second"
+                                        );
+                                        idle_refresh = Some(last);
+                                        client.pin_mut().refresh_screen();
+                                    }
+                                }
+                                assert_eq!(ffi::frame_height(u32::MAX, 320, 240), 180);
+                                assert_eq!(ffi::frame_height(u32::MAX, 480, 135), 135);
+                                assert_eq!(ffi::frame_height(u32::MAX, 2560, 1440), height);
+                                assert_eq!(ffi::frame_height(u32::MAX, 0, 0), height);
+                                assert_eq!(ffi::frame_height(0, 160, 120), 90);
+                                heights.next();
+                                if let Some(&next) = heights.peek() {
+                                    client.pin_mut().quality(next as u32);
+                                    continue;
+                                }
+                            }
+                            // Check VP9 reception past the first ICE keepalive
+                            if mode.is_some_and(|m| !m.hevc)
+                                && first_screen.get_or_insert_with(tokio::time::Instant::now).elapsed() < Duration::from_secs(7)
+                            {
+                                continue;
+                            }
+                            received[1] = true;
+                        }
+                        if stopped.is_none()
+                            && feedback
+                            && download_report
+                            && idle_refresh.is_none()
+                            && !timestamps.is_empty()
+                            && received == [true, true]
+                        {
+                            if !network {
+                                client.pin_mut().test_feedback()?;
+                            }
+                            client.pin_mut().stats();
+                            client.pin_mut().screen(-1, 0, 0, false)?;
+                            stopped = Some(tokio::time::Instant::now());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await.map_err(|e| anyhow::anyhow!("{e}, camera/screen={received:?}, RTCP={feedback}, viewer={download_report}, sent={}, audio={}, stopped={}", screen_stamps.len(), timestamps.len(), stopped.is_some()))??;
+        assert!(idle_refresh.is_none(), "no frame after idle refresh");
+        assert!(peak > 16000, "decoded signal too weak: {peak}");
+        let send = outgoing.expect("missing sender statistics");
+        assert!(
+            send["kbps"].as_u64().unwrap() > 0 && send["fps"].as_u64().unwrap() > 0,
+            "{send}"
+        );
+        assert!(
+            send["loss"].is_number() && send["encodeMs"].is_number(),
+            "{send}"
+        );
+        assert_eq!(
+            send["height"],
+            if portrait {
+                900
+            } else if h264 == 31 {
+                720
+            } else {
+                1080
+            }
+        );
+        if constrained {
+            assert_eq!(send["target"], 770, "{send}");
+            assert!(send["fps"].as_u64().unwrap() <= 16, "{send}");
+        }
+        let codec = match mode {
+            Some(m) if m.hevc => "HEVC / NVENC lossless",
+            Some(_) => "VP9 lossless",
+            None if h264 == 0 => "VP8",
+            None => "H.264",
+        };
+        assert!(send["codec"].as_str().unwrap().starts_with(codec), "{send}");
+        if enhanced {
+            client.pin_mut().test_red(network)?;
+        }
+        caller.pin_mut().stats();
+        let report = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let event = a_rx.recv().await.unwrap();
+                if event.kind == "stats" {
+                    break event.value;
+                }
+            }
+        })
+        .await?;
+        let stats: serde_json::Value = serde_json::from_str(&report)?;
+        let streams = stats["streams"].as_array().unwrap();
+        if network {
+            assert!(
+                streams
+                    .iter()
+                    .any(|s| s["ssrc"] == speaker && s["bytes"].as_u64().unwrap_or(0) > 0),
+                "missing audio counters: {report}"
+            );
+        }
+        if !network {
+            assert!(heights.next().is_none());
+            assert!(
+                h264 != 0 || screen_layers.starts_with(&[0, 1, 0, 1, 0, 1]),
+                "VP8 layers: {screen_layers:?}"
+            );
+            for pair in screen_stamps.windows(2) {
+                let delta = pair[1].wrapping_sub(pair[0]);
+                assert!(delta < 45000, "screen clock jumped by {delta} ticks");
+            }
+            assert!(timestamps.len() >= 10);
+            let kbps = opus_bytes * 8 / (20 * timestamps.len() as u32);
+            assert!((80..=115).contains(&kbps), "Opus payload: {kbps} kbit/s");
+            // The first Opus frame accounts for the encoder's lookahead
+            for pair in timestamps[1..].windows(2) {
+                assert_eq!(
+                    pair[1].wrapping_sub(pair[0]),
+                    960,
+                    "irregular Opus RTP clock"
+                );
+            }
+            assert!(peak < 32767, "decoded signal clips: {peak}");
+            assert!(latency_updated, "missed pipeline latency change");
+            assert!(decoded.len() >= 10);
+            assert!(played >= 10, "no audio reached the output");
+            let factor = if enhanced { 2 } else { 1 };
+            assert!(
+                (17000..=32768).contains(&(output_peak * factor)),
+                "output peak {output_peak}"
+            );
+            assert!(voices.contains(&0), "microphone not detected");
+            assert!(voices.contains(&offer.tracks[0].ssrc), "speaker SSRC lost");
+            for pair in decoded[2..].windows(2) {
+                assert_eq!(pair[1] - pair[0], 20_000_000, "irregular decoded audio");
+            }
+
+            client.pin_mut().volume(speaker, 0);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            while b_rx.try_recv().is_ok() {}
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let mut active = false;
+            while let Ok(event) = b_rx.try_recv() {
+                assert_ne!(event.kind, "played", "muted participant audible");
+                active |= event.kind == "tone";
+            }
+            assert!(active);
+            client.pin_mut().volume(speaker, 100);
+            client.pin_mut().capture(false, false)?;
+            client.pin_mut().update_audio(ffi::AudioChange {
+                input: false,
+                output: true,
+            });
+            tokio::time::sleep(Duration::from_millis(180)).await;
+            while b_rx.try_recv().is_ok() {}
+            client.pin_mut().test_microphone()?;
+            let mut resumed = Vec::new();
+            tokio::time::timeout(Duration::from_secs(2), async {
+                let mut sound = false;
+                while resumed.len() < 6 || !sound {
+                    let event = b_rx.recv().await.unwrap();
+                    match event.kind.as_str() {
+                        "played" => sound = true,
+                        "rtp" if event.id == offer.tracks[0].ssrc => {
+                            resumed.push(event.value.parse::<u32>()?)
+                        }
+                        "error" | "device" => anyhow::bail!("{}", event.value),
+                        _ => {}
+                    }
+                }
+                Ok::<_, anyhow::Error>(())
+            })
+            .await??;
+            assert!(resumed[0].wrapping_sub(*timestamps.last().unwrap()) > 4800);
+            for pair in resumed[1..].windows(2) {
+                assert_eq!(pair[1].wrapping_sub(pair[0]), 960);
+            }
+        }
+        Ok(send["codec"].as_str().unwrap().to_owned())
+    }
+}

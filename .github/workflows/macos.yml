@@ -1,0 +1,56 @@
+name: macOS Monterey (Intel)
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  dmg:
+    runs-on: macos-15-intel
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.9.3'
+          modules: 'qtmultimedia qtimageformats qtshadertools'
+      - name: Prepare Rust and GStreamer
+        env:
+          VERSION: 1.28.10
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          command -v pkg-config || brew install pkgconf
+          cd "$RUNNER_TEMP"
+          gst="$RUNNER_TEMP/gstreamer"
+          mkdir "$gst"
+          for kind in runtime devel; do
+            base=gstreamer-1.0
+            if [[ "$kind" == devel ]]; then base="$base-devel"; fi
+            pkg="$base-$VERSION-universal.pkg"
+            url="https://gstreamer.freedesktop.org/data/pkg/osx/$VERSION/$pkg"
+            curl --fail --location --retry 3 -o "$pkg" "$url"
+            curl --fail --location --retry 3 -o "$pkg.sha256sum" "$url.sha256sum"
+            shasum -a 256 -c "$pkg.sha256sum"
+            pkgutil --expand-full "$pkg" "$kind"
+            for payload in "$kind"/*.pkg/Payload; do
+              for dir in bin include lib libexec share; do
+                if [[ -d "$payload/$dir" ]]; then
+                  rsync -a --exclude='*.a' "$payload/$dir/" "$gst/$dir/"
+                fi
+              done
+            done
+          done
+          sed -i '' "s|^prefix=.*|prefix=$gst|" "$gst"/lib/pkgconfig/*.pc
+          echo "GSTREAMER_ROOT=$gst" >> "$GITHUB_ENV"
+      - name: Build and verify the Intel app
+        run: bash packaging/macos/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Jitsi-Native-Monterey-x86_64
+          path: target/Jitsi-Native-Monterey-x86_64.dmg
+          if-no-files-found: error
+          compression-level: 0

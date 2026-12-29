@@ -1,0 +1,370 @@
+use cxx_qt::{CxxQtType, Threading};
+use cxx_qt_lib::{QString, QStringList};
+use std::pin::Pin;
+use tokio::sync::mpsc;
+
+pub const EMOJI_CATALOG: &str = include_str!("../emoji/catalog.tsv");
+
+#[cxx_qt::bridge]
+pub mod ffi {
+    unsafe extern "C++" {
+        include!("cxx-qt-lib/qstring.h");
+        type QString = cxx_qt_lib::QString;
+        include!("cxx-qt-lib/qstringlist.h");
+        type QStringList = cxx_qt_lib::QStringList;
+        include!("jitsi-native/src/native.h");
+        fn run_desktop() -> i32;
+        fn copy_text(link: &QString);
+        fn random_room() -> QString;
+        fn save_frame(ssrc: u32) -> QString;
+    }
+    extern "RustQt" {
+        #[qobject]
+        type Conference = super::Controller;
+
+        #[qinvokable]
+        fn join(
+            self: Pin<&mut Conference>,
+            link: &QString,
+            name: &QString,
+            password: &QString,
+            credentials: &QStringList,
+            mic: bool,
+            camera: bool,
+        );
+        #[qinvokable]
+        fn devices(self: &Conference, mic: bool, camera: bool);
+        #[qinvokable]
+        fn moderate(self: &Conference, action: &QString, key: &QString);
+        #[qinvokable]
+        fn raise_hand(self: &Conference, up: bool);
+        #[qinvokable]
+        fn room_link(self: &Conference, address: &QString, name: &QString) -> QString;
+        #[qinvokable]
+        fn generate_name(self: &Conference) -> QString;
+        #[qinvokable]
+        fn copy_link(self: &Conference, link: &QString);
+        #[qinvokable]
+        fn audio_devices(self: &Conference);
+        #[qinvokable]
+        fn restart_output(self: &Conference);
+        #[qinvokable]
+        fn save_audio(
+            self: &Conference,
+            devices: &QStringList,
+            sounds: bool,
+            chat_sounds: bool,
+            bitrate: u32,
+            stereo: bool,
+            red: bool,
+        ) -> QString;
+        #[qinvokable]
+        fn chat(self: &Conference, text: &QString);
+        #[qinvokable]
+        fn chat_sound(self: &Conference);
+        #[qinvokable]
+        fn transfer_file(self: &Conference, id: &QString, location: &QString);
+        #[qinvokable]
+        fn react(self: &Conference, message: &QString, emoji: &QString);
+        #[qinvokable]
+        fn emoji_catalog(self: &Conference) -> QString;
+        #[qinvokable]
+        fn share(self: &Conference, enable: bool);
+        #[qinvokable]
+        fn quality(self: &Conference, height: u32);
+        #[qinvokable]
+        fn mix(self: &Conference, key: &QString, volume: u32, solo: bool);
+        #[qinvokable]
+        fn receive_video(self: &Conference, key: &QString, height: i32, priority: bool);
+        #[qinvokable]
+        fn stats(self: &Conference);
+        #[qinvokable]
+        fn mark(self: &Conference, key: &QString, x: f64, y: f64, pin: bool);
+        #[qinvokable]
+        fn snapshot(self: &Conference, ssrc: u32);
+        #[qinvokable]
+        fn leave(self: &Conference);
+        #[qsignal]
+        fn update(self: Pin<&mut Conference>, kind: QString, data: QString);
+    }
+
+    impl cxx_qt::Threading for Conference {}
+}
+
+pub enum Command {
+    Moderate(String, String),
+    Hand(bool),
+    Devices(bool, bool),
+    Audio(crate::media::ffi::AudioChange),
+    Share(bool),
+    Quality(u32),
+    Mix(String, u32, bool),
+    Video(String, i32, bool),
+    Stats,
+    Mark(String, f64, f64, bool),
+    Chat(String),
+    ChatSound,
+    Transfer(String, String),
+    React(String, String),
+    Leave,
+}
+
+#[derive(Default)]
+pub struct Join {
+    pub link: String,
+    pub name: String,
+    pub password: String,
+    pub account: Option<(String, String)>,
+    pub mic: bool,
+    pub camera: bool,
+    pub relay_mode: String,
+    pub audio: crate::media::ffi::AudioOptions,
+}
+
+#[derive(Default)]
+pub struct Controller {
+    tx: Option<mpsc::UnboundedSender<Command>>,
+}
+
+pub type Window = dyn Fn(&'static str, String);
+
+pub fn emit(window: &Window, kind: &'static str, data: impl Into<String>) {
+    window(kind, data.into());
+}
+
+impl ffi::Conference {
+    fn join(
+        mut self: Pin<&mut Self>,
+        link: &QString,
+        name: &QString,
+        password: &QString,
+        credentials: &QStringList,
+        mic: bool,
+        camera: bool,
+    ) {
+        if self.tx.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.as_mut().rust_mut().tx = Some(tx);
+        let thread = self.qt_thread();
+        let player = std::cell::RefCell::new(tokio::task::JoinSet::new());
+        let chat_player = std::cell::RefCell::new(tokio::task::JoinSet::new());
+        let win = move |kind: &'static str, data: String| {
+            if kind == "sound" {
+                let channel = if data == "message" {
+                    &chat_player
+                } else {
+                    &player
+                };
+                crate::media::sound(&mut channel.borrow_mut(), &data);
+                return;
+            }
+            let _ = thread.queue(move |mut object| {
+                if kind == "end" {
+                    object.as_mut().rust_mut().tx = None;
+                }
+                object.update(QString::from(kind), QString::from(data.as_str()));
+            });
+        };
+        let join = Join {
+            link: link.to_string(),
+            name: name.to_string(),
+            password: password.to_string(),
+            account: credentials
+                .get(0)
+                .zip(credentials.get(1))
+                .map(|(login, secret)| (login.to_string(), secret.to_string())),
+            mic,
+            camera,
+            relay_mode: std::env::var("JITSI_NATIVE_RELAY").unwrap_or_default(),
+            audio: crate::media::ffi::audio_options(),
+        };
+        std::thread::spawn(move || {
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(anyhow::Error::from)
+                .and_then(|rt| rt.block_on(crate::xmpp::run(&win, join, rx)));
+            emit(
+                &win,
+                "end",
+                result.err().map(|e| format!("{e:#}")).unwrap_or_default(),
+            );
+        });
+    }
+
+    fn devices(&self, mic: bool, camera: bool) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Command::Devices(mic, camera));
+        }
+    }
+
+    fn quality(&self, height: u32) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Command::Quality(height));
+        }
+    }
+
+    fn mix(&self, key: &QString, volume: u32, solo: bool) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Command::Mix(key.to_string(), volume.min(200), solo));
+        }
+    }
+
+    fn receive_video(&self, key: &QString, height: i32, priority: bool) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Command::Video(key.to_string(), height, priority));
+        }
+    }
+
+    fn stats(&self) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Command::Stats);
+        }
+    }
+
+    fn mark(&self, key: &QString, x: f64, y: f64, pin: bool) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Command::Mark(key.to_string(), x, y, pin));
+        }
+    }
+
+    fn snapshot(&self, ssrc: u32) {
+        let thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let path = ffi::save_frame(ssrc);
+            let _ = thread.queue(move |object| {
+                if path.is_empty() {
+                    object.update("warning".into(), "Не удалось сохранить кадр".into());
+                } else {
+                    object.update("snapshot".into(), path);
+                }
+            });
+        });
+    }
+
+    fn moderate(&self, action: &QString, key: &QString) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Command::Moderate(action.to_string(), key.to_string()));
+        }
+    }
+
+    fn raise_hand(&self, up: bool) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Command::Hand(up));
+        }
+    }
+
+    fn room_link(&self, address: &QString, name: &QString) -> QString {
+        QString::from(
+            crate::config::room_link(&address.to_string(), &name.to_string())
+                .unwrap_or_default()
+                .as_str(),
+        )
+    }
+
+    fn generate_name(&self) -> QString {
+        ffi::random_room()
+    }
+
+    fn copy_link(&self, link: &QString) {
+        let safe = self.room_link(link, &QString::default());
+        if !safe.to_string().is_empty() {
+            ffi::copy_text(&safe);
+        }
+    }
+
+    fn restart_output(&self) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Command::Audio(crate::media::ffi::AudioChange {
+                input: false,
+                output: true,
+            }));
+        }
+    }
+
+    fn audio_devices(&self) {
+        let thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let devices = crate::media::ffi::audio_devices();
+            let _ = thread.queue(move |object| {
+                object.update(QString::from("audio"), QString::from(devices.as_str()));
+            });
+        });
+    }
+
+    fn save_audio(
+        &self,
+        devices: &QStringList,
+        sounds: bool,
+        chat_sounds: bool,
+        bitrate: u32,
+        stereo: bool,
+        red: bool,
+    ) -> QString {
+        let Some((input, output)) = devices.get(0).zip(devices.get(1)) else {
+            return QString::from("Не удалось определить устройства звука");
+        };
+        let options = crate::media::ffi::AudioOptions {
+            bitrate,
+            stereo,
+            red,
+        };
+        match crate::media::ffi::save_audio_devices(
+            &input.to_string(),
+            &output.to_string(),
+            sounds,
+            chat_sounds,
+            options,
+        ) {
+            Err(error) => QString::from(error.what()),
+            Ok(change) => {
+                if let Some(tx) = &self.tx {
+                    let _ = tx.send(Command::Audio(change));
+                }
+                QString::default()
+            }
+        }
+    }
+
+    fn chat(&self, text: &QString) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Command::Chat(text.to_string()));
+        }
+    }
+
+    fn transfer_file(&self, id: &QString, location: &QString) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Command::Transfer(id.to_string(), location.to_string()));
+        }
+    }
+
+    fn chat_sound(&self) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Command::ChatSound);
+        }
+    }
+
+    fn react(&self, message: &QString, emoji: &QString) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Command::React(message.to_string(), emoji.to_string()));
+        }
+    }
+
+    fn emoji_catalog(&self) -> QString {
+        QString::from(EMOJI_CATALOG)
+    }
+
+    fn share(&self, enable: bool) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Command::Share(enable));
+        }
+    }
+
+    fn leave(&self) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Command::Leave);
+        }
+    }
+}

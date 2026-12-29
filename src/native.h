@@ -1,0 +1,55 @@
+#pragma once
+#include "rust/cxx.h"
+#include <QString>
+#include <memory>
+
+struct Events;
+void test_video_recovery(Events &events);
+struct AudioChange;
+struct AudioOptions;
+struct MediaData;
+class Media {
+  std::unique_ptr<MediaData> d;
+  void source(unsigned channel, bool enabled, const std::string &device);
+
+public:
+  explicit Media(rust::Box<Events> events);
+  ~Media();
+  bool enable_h264(uint8_t level, uint8_t extra_vp8);
+  bool enable_desktop(uint8_t pt, bool hevc, bool send);
+  void track(bool video, uint8_t pt, uint32_t ssrc, uint32_t opus_bitrate,
+             bool stereo, uint8_t red);
+  void volume(uint32_t ssrc, uint32_t percent);
+  void stats();
+  bool adapt(uint8_t viewer_limit, bool try_udp = false);
+  void test_feedback();
+  rust::String negotiate(rust::Str offer);
+  rust::String test_offer();
+  void answer(rust::Str sdp);
+  void candidate(uint32_t index, rust::Str value);
+  void capture(bool video, bool enabled);
+  void quality(uint32_t height);
+  void refresh_screen();
+  void update_audio(AudioChange change);
+  void recalculate_latency();
+  void test_sources(bool network, uint32_t audio_ssrc, uint32_t desktop_ssrc,
+                    uint32_t screen_fps);
+  void test_microphone();
+  void test_red(bool network);
+  void screen(int32_t fd, uint32_t node, uint64_t serial, bool enabled);
+  void ice_server(rust::Str uri, bool relay_only);
+};
+std::unique_ptr<Media> new_media(rust::Box<Events> events);
+void init_gst();
+int32_t frame_height(uint32_t id, int32_t width, int32_t height);
+rust::String audio_devices();
+AudioOptions audio_options();
+AudioChange save_audio_devices(rust::Str input, rust::Str output, bool sounds,
+                               bool chat_sounds, AudioOptions options);
+void play_sound(rust::Slice<const uint8_t> wav, bool chat);
+int run_desktop();
+void copy_text(const QString &link);
+QString random_room();
+QString save_frame(uint32_t ssrc);
+bool save_download(rust::Str path, rust::Slice<const uint8_t> data);
+rust::String preview_image(rust::Slice<const uint8_t> data);

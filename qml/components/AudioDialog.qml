@@ -1,0 +1,274 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+
+PanelDialog {
+    id: root
+    required property var session
+    property bool loading: true
+    property bool sending: false
+    width: 468
+    padding: 24
+
+    function refresh() {
+        loading = true
+        session.backend.audio_devices()
+    }
+
+    Component.onCompleted: {
+        open()
+        refresh()
+    }
+
+    Connections {
+        target: root.session.backend
+        function onUpdate(kind, data) {
+            if (kind !== "audio" || !root.loading)
+                return
+            const list = JSON.parse(data)
+            if (input.count === 0) {
+                sounds.checked = list.sounds
+                chatSounds.checked = list.chatSounds
+                bitrate.currentIndex = Math.max(0, bitrate.indexOfValue(list.bitrate || 96000))
+                stereo.checked = !!list.stereo
+                red.checked = !!list.red
+            }
+            input.load(list.inputs, list.input)
+            output.load(list.outputs, list.output)
+            root.loading = false
+            if (!list.inputs.length && !list.outputs.length)
+                root.session.warning(Qt.platform.os === "osx"
+                    ? qsTr("Аудиоустройства не найдены. Проверьте настройки звука macOS.")
+                    : qsTr("Доступен только системный звук. Проверьте PipeWire-Pulse или PulseAudio."))
+        }
+    }
+
+    component AudioSwitch: Switch {
+        id: control
+        enabled: !root.loading
+        palette.windowText: "#e5e6f8"
+        indicator: Rectangle {
+            id: track
+            property real progress: control.visualPosition
+            implicitWidth: 48
+            implicitHeight: 28
+            x: control.mirrored ? control.width - width - control.rightPadding : control.leftPadding
+            anchors.verticalCenter: parent.verticalCenter
+            radius: 14
+            color: control.checked ? "#4687ed" : "#525252"
+            border.color: control.visualFocus ? "white" : "transparent"
+            Behavior on color { Tween { ms: 150 } }
+            Behavior on progress { enabled: !control.down; Tween { ms: 150 } }
+            Rectangle {
+                width: 22
+                height: width
+                radius: width / 2
+                anchors.verticalCenter: parent.verticalCenter
+                x: 3 + track.progress * (track.width - width - 6)
+                scale: control.down ? 0.86 : 1
+                Behavior on scale { Tween { ms: 120 } }
+            }
+        }
+        Layout.fillWidth: true
+    }
+
+    component Picker: ComboBox {
+        id: picker
+        required property string label
+        required property string glyph
+        textRole: "name"
+        valueRole: "id"
+        enabled: !root.loading
+        leftPadding: 46
+        rightPadding: 36
+        popup.enter: Transition { Tween { property: "opacity"; from: 0; to: 1; ms: 150 } }
+        popup.exit: Transition { Tween { property: "opacity"; to: 0; ms: 100 } }
+        palette {
+            buttonText: "#f7f7ff"
+            text: "#f7f7ff"
+            windowText: "#f7f7ff"
+            window: "#282b42"
+            base: "#282b42"
+            dark: "#bcb9ee"
+            highlight: "#6158d6"
+            highlightedText: "white"
+        }
+        background: Rectangle {
+            radius: 10
+            color: picker.hovered ? "#333651" : "#292c44"
+            border.color: picker.activeFocus ? "#9994ff" : "#4a4e70"
+            Behavior on color { Tween { ms: 120 } }
+            Behavior on border.color { Tween { ms: 150 } }
+            Glyph {
+                anchors.verticalCenter: parent.verticalCenter
+                x: 13
+                name: picker.glyph
+                color: "#aaa6ff"
+            }
+        }
+        contentItem: Label {
+            text: root.loading ? qsTr("Поиск устройств...") : picker.displayText
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            verticalAlignment: Text.AlignVCenter
+            color: "#f7f7ff"
+            ToolTip.visible: truncated && picker.hovered && !picker.popup.visible
+            ToolTip.text: text
+        }
+        delegate: ItemDelegate {
+            id: option
+            required property int index
+            required property var modelData
+            width: picker.width
+            highlighted: picker.highlightedIndex === index
+            contentItem: Label {
+                text: option.modelData.name
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: "white"
+            }
+            background: Rectangle {
+                color: option.highlighted ? "#6158d6" : "#282b42"
+                Behavior on color { Tween { ms: 120 } }
+            }
+        }
+        Accessible.name: label
+        Layout.fillWidth: true
+        Layout.preferredHeight: 50
+        Layout.minimumWidth: 0
+
+        function load(items, saved) {
+            const id = currentValue ?? saved
+            const options = [{id: "", name: qsTr("Системное по умолчанию")}, ...items]
+            let selected = options.findIndex(item => item.id === id)
+            if (selected === -1) {
+                selected = options.length
+                options.push({id, name: qsTr("Недоступно - используется системное")})
+            }
+            model = options
+            currentIndex = selected
+        }
+    }
+
+    ColumnLayout {
+        width: parent.width
+        spacing: 10
+        Label {
+            text: qsTr("Настройки звука")
+            font.pixelSize: 23
+            font.weight: Font.DemiBold
+            color: "#fafaff"
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            ActionButton {
+                text: qsTr("Устройства")
+                flat: root.sending
+                Layout.fillWidth: true
+                onClicked: root.sending = false
+            }
+            ActionButton {
+                objectName: "audioProfile"
+                text: qsTr("Передача")
+                flat: !root.sending
+                Layout.fillWidth: true
+                onClicked: root.sending = true
+            }
+        }
+        ColumnLayout {
+            visible: root.sending
+            enabled: !root.loading
+            spacing: 8
+            Layout.fillWidth: true
+            Label { text: bitrate.label; color: "#d0d1e4" }
+            Picker {
+                id: bitrate
+                objectName: "bitrate"
+                label: qsTr("Целевой битрейт Opus")
+                glyph: "stats"
+                model: [64, 96, 128, 192].map(rate => ({
+                    id: rate * 1000, name: rate + qsTr(" кбит/с") + (rate === 96 ? qsTr(" · по умолчанию") : "")
+                }))
+            }
+            AudioSwitch {
+                id: stereo
+                objectName: "stereo"
+                text: qsTr("Передавать оба канала микрофона")
+            }
+            AudioSwitch {
+                id: red
+                objectName: "opusRed"
+                text: qsTr("Opus RED · защита от потерь")
+            }
+            Label {
+                text: qsTr("Изменения вступят в силу при следующем входе, если их поддерживает сервер. RED дублирует пакеты при потерях и переходит в резерв при стабильной связи.")
+                color: "#bfc1d8"
+                font.pixelSize: 14
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+        }
+        RowLayout {
+            visible: !root.sending
+            Label { text: output.label; color: "#d0d1e4"; Layout.fillWidth: true }
+            ActionButton {
+                visible: root.session.joined
+                flat: true
+                text: qsTr("Перезапустить вывод")
+                onClicked: {
+                    root.session.backend.restart_output()
+                    root.close()
+                }
+            }
+        }
+        Picker { id: output; visible: !root.sending; objectName: "audioOutput"; label: qsTr("Динамики или наушники"); glyph: "speaker" }
+        Label { visible: !root.sending; text: input.label; color: "#d0d1e4"; Layout.topMargin: 6 }
+        Picker { id: input; visible: !root.sending; objectName: "audioInput"; label: qsTr("Микрофон"); glyph: "mic" }
+        AudioSwitch {
+            id: sounds
+            visible: !root.sending
+            objectName: "entrySounds"
+            text: qsTr("Звуки входа и выхода")
+        }
+        AudioSwitch {
+            id: chatSounds
+            visible: !root.sending
+            objectName: "chatSounds"
+            text: qsTr("Звук новых сообщений в чате")
+        }
+        RowLayout {
+            spacing: 8
+            Layout.fillWidth: true
+            Layout.topMargin: 10
+            ActionButton {
+                flat: true
+                text: qsTr("Обновить")
+                visible: !root.sending
+                palette.windowText: "#bbb7ff"
+                enabled: !root.loading
+                onClicked: root.refresh()
+            }
+            Item { Layout.fillWidth: true }
+            ActionButton {
+                flat: true
+                text: qsTr("Отмена")
+                palette.windowText: "#d0d1e4"
+                onClicked: root.reject()
+            }
+            ActionButton {
+                objectName: "saveAudio"
+                text: qsTr("Сохранить")
+                enabled: !root.loading
+                onClicked: {
+                    const error = root.session.backend.save_audio([input.currentValue, output.currentValue],
+                        sounds.checked, chatSounds.checked, bitrate.currentValue, stereo.checked, red.checked)
+                    if (error)
+                        root.session.warning(error)
+                    else
+                        root.accept()
+                }
+            }
+        }
+    }
+}
