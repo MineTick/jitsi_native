@@ -4,9 +4,16 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import "components"
 
-Item {
+Flickable {
     id: root
     required property var session
+    readonly property bool compact: height < 500
+    readonly property real headerHeight: actions.height + 24
+    contentWidth: Math.max(width, 600)
+    contentHeight: Math.max(height, headerHeight + content.implicitHeight + 8)
+    boundsBehavior: Flickable.StopAtBounds
+    ScrollBar.vertical: ScrollBar {}
+    ScrollBar.horizontal: ScrollBar {}
     property real entrance: 0
     Component.onCompleted: entrance = 1
     Behavior on entrance { Tween { ms: 260 } }
@@ -14,7 +21,7 @@ Item {
     Row {
         id: brand
         x: content.x
-        y: Math.max(20, (content.y - height) / 2)
+        y: (content.y - height) / 2
         spacing: 12
         Rectangle {
             width: 36
@@ -33,6 +40,8 @@ Item {
     }
 
     Row {
+        id: actions
+        objectName: "joinActions"
         spacing: 6
         anchors.right: content.right
         anchors.verticalCenter: brand.verticalCenter
@@ -85,10 +94,10 @@ Item {
 
     RowLayout {
         id: content
-        width: Math.min(1150, root.width - 2 * Math.max(28, root.width * 0.055))
-        anchors.centerIn: parent
-        anchors.verticalCenterOffset: 16
-        spacing: Math.min(64, root.width * 0.052)
+        width: Math.min(1150, root.contentWidth * 0.89)
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: Math.max(root.headerHeight, (parent.height - height) / 2 + 16)
+        spacing: Math.min(64, root.contentWidth * 0.052)
 
         Item {
             id: preview
@@ -148,21 +157,22 @@ Item {
 
         ColumnLayout {
             id: form
-            spacing: 12
+            spacing: root.compact ? 6 : 12
             Layout.fillWidth: false
             Layout.preferredWidth: Math.min(380, root.width * 0.34)
             Layout.minimumWidth: 305
 
             Label {
+                objectName: "joinTitle"
                 text: qsTr("Войти во встречу")
-                font.pixelSize: root.width < 900 ? 28 : 32
+                font.pixelSize: root.compact ? 24 : root.width < 900 ? 28 : 32
                 font.weight: Font.DemiBold
                 color: "#fafaff"
-                Layout.bottomMargin: 10
+                Layout.bottomMargin: root.compact ? 0 : 10
             }
             RowLayout {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 24
+                Layout.preferredHeight: root.compact ? 32 : 24
                 Label { text: qsTr("Ссылка на встречу"); color: "#d0d1e4"; Layout.fillWidth: true }
                 LinkButtons { book: root.session.book; link: linkField.text; nickname: displayName.text }
             }
@@ -223,7 +233,7 @@ Item {
                 spacing: hovered && !root.session.busy ? 12 : 6
                 Behavior on spacing { Tween { ms: 150 } }
                 Layout.fillWidth: true
-                Layout.topMargin: 10
+                Layout.topMargin: root.compact ? 6 : 10
                 LayoutMirroring.enabled: true
                 onClicked: root.session.busy ? root.session.backend.leave() : enter()
 
@@ -242,6 +252,7 @@ Item {
                 }
             }
             StatusLabel {
+                objectName: "joinStatus"
                 color: "#c2bfdc"
                 message: root.session.joined ? "" : root.session.status
                 wrapMode: Text.Wrap

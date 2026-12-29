@@ -8,7 +8,7 @@ TestCase {
     property string warning
     name: "Audio"
     width: 760
-    height: 540
+    height: 441
     when: windowShown
     QtObject {
         id: stub
@@ -49,6 +49,20 @@ TestCase {
     Component {
         id: panel
         AudioDialog { session: ({backend: stub, joined: false, warning: message => root.warning = message}) }
+    }
+
+    function test_shortWindow() {
+        const dialog = createTemporaryObject(panel, root, {session: {backend: stub, joined: true}})
+        verify(!!dialog, "Component exists")
+        tryCompare(dialog, "opened", true)
+        const save = findChild(dialog, "saveAudio")
+        verify(!!save, "Object exists")
+        compare(save.mapToItem(dialog.parent, 0, save.height).y <= dialog.parent.height, true)
+        dialog.height = 320
+        const viewport = dialog.contentItem
+        tryVerify(() => viewport.contentHeight > viewport.height)
+        viewport.contentY = viewport.contentHeight - viewport.height
+        compare(save.mapToItem(viewport, 0, save.height).y <= viewport.height, true)
     }
 
     function test_opusSettings() {

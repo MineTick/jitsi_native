@@ -8,8 +8,10 @@ PanelDialog {
     required property var session
     property bool loading: true
     property bool sending: false
+    readonly property bool compact: parent.height < 520
     width: 468
-    padding: 24
+    height: Math.min(implicitHeight, parent.height - 24)
+    padding: compact ? 12 : 24
 
     function refresh() {
         loading = true
@@ -135,7 +137,7 @@ PanelDialog {
         }
         Accessible.name: label
         Layout.fillWidth: true
-        Layout.preferredHeight: 50
+        Layout.preferredHeight: root.compact ? 42 : 50
         Layout.minimumWidth: 0
 
         function load(items, saved) {
@@ -151,9 +153,20 @@ PanelDialog {
         }
     }
 
+    contentItem: Flickable {
+        id: viewport
+        implicitHeight: settings.implicitHeight
+        contentHeight: implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: ScrollBar {}
+    }
+
     ColumnLayout {
+        id: settings
+        parent: viewport.contentItem
         width: parent.width
-        spacing: 10
+        spacing: root.compact ? 4 : 10
         Label {
             text: qsTr("Настройки звука")
             font.pixelSize: 23
