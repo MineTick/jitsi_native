@@ -31,9 +31,24 @@ mkdir -p "$contents/MacOS" "$bundle/lib" "$bundle/libexec"
 cp packaging/macos/Info.plist "$contents"
 plutil -lint "$contents/Info.plist"
 cp "$CARGO_TARGET_DIR/$target/release/jitsi-native" "$bin"
+cp LICENSE NOTICE "$contents/Resources/"
 cp sounds/LICENSE "$contents/Resources/jitsi-meet-LICENSE"
 cp emoji/LICENSE "$contents/Resources/unicode-LICENSE"
 
+# Keep macdeployqt from processing every GStreamer plugin as a Qt dependency.
+echo "[$(date -u +%T)] Deploying Qt"
+if otool -l "$bin" | grep -F "path $gst/lib (offset " >/dev/null; then
+    install_name_tool -delete_rpath "$gst/lib" "$bin"
+fi
+plugins=$(qmake -query QT_INSTALL_PLUGINS)
+mkdir -p "$contents/PlugIns/imageformats"
+cp "$plugins/imageformats/libqsvg.dylib" "$contents/PlugIns/imageformats/"
+macdeployqt "$app" -qmldir="$PWD/qml" -no-strip -verbose=2
+if [[ -d "$plugins/permissions" ]]; then
+    ditto "$plugins/permissions" "$contents/PlugIns/permissions"
+fi
+
+echo "[$(date -u +%T)] Bundling GStreamer"
 # GStreamer resolves plugins and its scanner relative to libgstreamer
 cp -RP "$gst/lib/"*.dylib "$bundle/lib/"
 rsync -a --include='*.dylib' --include='*.so' --exclude='*' \
@@ -43,12 +58,7 @@ cp "$gst/libexec/gstreamer-1.0/gst-plugin-scanner" "$bundle/libexec/gstreamer-1.
 if [[ -d "$gst/share/licenses" ]]; then
     ditto "$gst/share/licenses" "$bundle/licenses"
 fi
-macdeployqt "$app" -qmldir="$PWD/qml" -no-strip
-plugins=$(qmake -query QT_INSTALL_PLUGINS)
-if [[ -d "$plugins/permissions" ]]; then
-    ditto "$plugins/permissions" "$contents/PlugIns/permissions"
-fi
-
+echo "[$(date -u +%T)] Checking Monterey compatibility"
 lipo "$bin" -verify_arch x86_64
 otool -arch x86_64 -l "$bin" | awk '$1 == "minos" && $2 ~ /^12\.0(\.0)?$/ { ok=1 } END { exit !ok }'
 find "$contents" -type f \( -name '*.dylib' -o -name '*.so' -o -name gst-plugin-scanner \
@@ -59,10 +69,12 @@ find "$contents" -type f \( -name '*.dylib' -o -name '*.so' -o -name gst-plugin-
         print file, "requires macOS", $2; failed=1
     }
     END { exit failed }'
+echo "[$(date -u +%T)] Signing the app"
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
 
 # Ignore Qt and GStreamer search paths inherited from the build environment
+echo "[$(date -u +%T)] Checking plugins and startup"
 mkdir "$work/home"
 for element in webrtcbin nicesrc dtlssrtpenc opusenc vp8enc osxaudiosrc osxaudiosink avfvideosrc; do
     if ! env -i HOME="$work/home" PATH=/usr/bin:/bin GST_REGISTRY="$work/plugins.bin" \
@@ -85,6 +97,7 @@ wait "$pid" || [[ $? == 143 ]]
 grep -F '/Jitsi Native.app/Contents/Frameworks/QtCore.framework/' "$work/startup.log"
 grep -F '/Jitsi Native.app/Contents/Resources/gstreamer/lib/libgstreamer' "$work/startup.log"
 
+echo "[$(date -u +%T)] Creating the disk image"
 ln -s /Applications "$work/image/Applications"
 dmg=Jitsi-Native-Monterey-x86_64.dmg
 hdiutil create -volname "Jitsi Native" -srcfolder "$work/image" -format UDZO "$work/$dmg"

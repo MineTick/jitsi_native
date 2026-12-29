@@ -19,7 +19,7 @@ cargo run --locked
 <details>
 <summary>Зависимости для сборки и звонков</summary>
 
-- **Для сборки** нужны Rust с Cargo, компилятор C++17, CMake и `pkg-config`.
+- **Для сборки** нужны Rust с Cargo, компилятор C++17, CMake и `pkg-config`. Если GNU ld сообщает об ошибке `DSO missing from command line` для GLib, установите `lld` и перед сборкой выполните `export RUSTFLAGS="-C link-arg=-fuse-ld=lld"`, как в сборке для Ubuntu.
 - **Для интерфейса** установите Qt 6.9 или новее с заголовками, инструментами сборки, QML, Quick, Quick Shapes, Quick Controls, Quick Dialogs, Multimedia и плагином SVG.
 - **Для звонков** нужен GStreamer с заголовками WebRTC, SDP, RTP, Video и App. Установите наборы плагинов base, good и bad, а также libnice, Opus, VP8, DTLS, SRTP, V4L2 и плагины для звука.
 - **Для выбора микрофона и наушников** нужны PipeWire-Pulse или PulseAudio и плагин GStreamer `pulseaudio`. Для звуков уведомлений нужен `wavparse`.
@@ -35,14 +35,16 @@ cargo run --locked
 
 ### Установка и обновление
 
-Для установки в свой профиль понадобятся `desktop-file-utils` и `curl`. Если собираете клиент из исходников, выполните в корне проекта обе команды.
+Для установки в свой профиль нужен пакет `desktop-file-utils`. Если собираете клиент из исходников, выполните в корне проекта обе команды.
 
 ```sh
 cargo build --release --locked
 ./install.sh
 ```
 
-Клиент появится в меню приложений и в `~/.local/bin/jitsi-native`. При первой установке скрипт скачает шрифт Apple Color Emoji (111 МБ) и проверит контрольную сумму. Шрифт будет доступен только в клиенте.
+Клиент появится в меню приложений и в `~/.local/bin/jitsi-native`.
+
+По умолчанию установщик не скачивает шрифты. Если вы вправе использовать Apple Color Emoji, запустите `./install.sh --apple-emoji`. Для этого понадобится `curl`. Скрипт скачает [шрифт для Linux](https://github.com/samuelngs/apple-emoji-ttf) (111 МБ), проверит SHA-256 и установит его только для клиента.
 
 Для обновления повторите обе команды. Сам установщик не пересобирает приложение, если нашёл готовую сборку.
 
@@ -118,6 +120,10 @@ rustup target add x86_64-apple-darwin
 
 Для демонстрации разрешите запись экрана в системных настройках. На Mac участники видят **весь основной монитор, включая уведомления**. Выбрать отдельное окно нельзя.
 
----
+## Лицензия
 
-Часть интерфейса адаптирована из Chromatic. В приложении используются [звуки Jitsi Meet](sounds/LICENSE) и [каталог эмодзи Unicode](emoji/README.md).
+Код Jitsi Native распространяется по [GNU GPL версии 3](LICENSE) (`GPL-3.0-only`).
+
+**Apple Color Emoji** — сторонний шрифт. Лицензия Jitsi Native не распространяется на этот шрифт и его графику. Они не входят в репозиторий и сборки. Права на их использование проект не предоставляет.
+
+Часть интерфейса адаптирована из Chromatic. Для [звуков Jitsi Meet](sounds/LICENSE) и [каталога эмодзи Unicode](emoji/LICENSE) действуют их собственные лицензии. Значок динамика адаптирован из [Google Material Icons](https://developers.google.com/fonts/docs/material_icons#licensing) (Apache 2.0). Подробнее в [NOTICE](NOTICE) и [описании каталога](emoji/README.md).

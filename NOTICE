@@ -1,0 +1,17 @@
+Jitsi Native is licensed under the GNU General Public License, version 3
+only (GPL-3.0-only). See LICENSE and https://github.com/MineTick/jitsi_native.
+
+Apple Color Emoji is an optional external font. The font and its artwork
+are not included in Jitsi Native and are not covered by its GPL license.
+This project grants no rights to use or redistribute Apple Color Emoji.
+
+The notification sounds come from Jitsi Meet. See sounds/LICENSE
+(jitsi-meet-LICENSE in installed copies) for the Apache License 2.0
+and the original notices.
+
+The speaker icon is adapted from Google's Material Icons Round volume_up
+under the Apache License 2.0. Its fill and path notation were changed.
+https://fonts.gstatic.com/s/i/materialiconsround/volume_up/v14/24px.svg
+
+The emoji catalog uses Unicode data under the Unicode License v3.
+See emoji/LICENSE (unicode-LICENSE in installed copies).

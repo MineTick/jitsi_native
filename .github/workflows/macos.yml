@@ -11,6 +11,8 @@ jobs:
   dmg:
     runs-on: macos-15-intel
     timeout-minutes: 50
+    env:
+      GST_VERSION: '1.28.10'
     steps:
       - uses: actions/checkout@v7
         with:
@@ -18,22 +20,33 @@ jobs:
       - uses: jurplel/install-qt-action@v4
         with:
           version: '6.9.3'
+          cache: true
           modules: 'qtmultimedia qtimageformats qtshadertools'
-      - name: Prepare Rust and GStreamer
-        env:
-          VERSION: 1.28.10
+      - name: Prepare Rust and pkg-config
         run: |
           rustup update stable --no-self-update
           rustup default stable
           command -v pkg-config || brew install pkgconf
+          echo "GSTREAMER_ROOT=$RUNNER_TEMP/gstreamer" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - uses: actions/cache@v5
+        id: gst
+        with:
+          path: ${{ runner.temp }}/gstreamer
+          key: gstreamer-${{ runner.os }}-${{ runner.arch }}-${{ env.GST_VERSION }}
+      - name: Prepare GStreamer
+        if: steps.gst.outputs.cache-hit != 'true'
+        run: |
           cd "$RUNNER_TEMP"
-          gst="$RUNNER_TEMP/gstreamer"
-          mkdir "$gst"
+          gst="$GSTREAMER_ROOT"
+          mkdir -p "$gst"
           for kind in runtime devel; do
             base=gstreamer-1.0
             if [[ "$kind" == devel ]]; then base="$base-devel"; fi
-            pkg="$base-$VERSION-universal.pkg"
-            url="https://gstreamer.freedesktop.org/data/pkg/osx/$VERSION/$pkg"
+            pkg="$base-$GST_VERSION-universal.pkg"
+            url="https://gstreamer.freedesktop.org/data/pkg/osx/$GST_VERSION/$pkg"
             curl --fail --location --retry 3 -o "$pkg" "$url"
             curl --fail --location --retry 3 -o "$pkg.sha256sum" "$url.sha256sum"
             shasum -a 256 -c "$pkg.sha256sum"
@@ -47,7 +60,6 @@ jobs:
             done
           done
           find "$gst/lib/pkgconfig" -type f -name '*.pc' -exec sed -i '' "s|^prefix=.*|prefix=$gst|" {} +
-          echo "GSTREAMER_ROOT=$gst" >> "$GITHUB_ENV"
       - name: Build and verify the Intel app
         run: bash packaging/macos/build.sh
       - uses: actions/upload-artifact@v7
