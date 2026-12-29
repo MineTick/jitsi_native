@@ -441,6 +441,7 @@ struct Room<'a> {
     screen: Option<Screen>,
     chooser: tokio::task::JoinSet<Result<Option<Screen>>>,
     screen_height: u32,
+    share_rtt: bool,
     tasks: tokio::task::JoinSet<Option<()>>,
     ice_servers: Vec<String>,
     route: IceRoute,
@@ -487,6 +488,7 @@ impl<'a> Room<'a> {
             screen: None,
             chooser: tokio::task::JoinSet::new(),
             screen_height: 0,
+            share_rtt: false,
             tasks: tokio::task::JoinSet::new(),
             ice_servers: Vec::new(),
             route: IceRoute::Auto,
@@ -550,6 +552,7 @@ impl<'a> Room<'a> {
             screen: self.screen.take(),
             chooser: std::mem::take(&mut self.chooser),
             screen_height: self.screen_height,
+            share_rtt: self.share_rtt,
             hand: self.hand,
             levels: std::mem::take(&mut self.levels),
             solo: std::mem::take(&mut self.solo),
@@ -2323,6 +2326,17 @@ impl<'a> Room<'a> {
             });
             true
         });
+        if self.share_rtt {
+            let bridge = self
+                .call
+                .as_ref()
+                .filter(|call| call.bridge_ready)
+                .and_then(|call| call.marks.as_ref());
+            if let (Some(tx), Some(ms @ 0..=60000)) = (bridge, stats["rtt"].as_u64()) {
+                let report = json!({"colibriClass":"EndpointStats","jvbRTT":ms});
+                let _ = tx.try_send(report.to_string());
+            }
+        }
         emit(self.window, "stats", stats.to_string());
     }
 
@@ -2780,6 +2794,7 @@ async fn serve(
                 Some(Command::Mix(key, volume, solo))=>room.mix(&key,volume,solo),
                 Some(Command::Video(key, height, priority))=>room.receive_video(&key,height,priority),
                 Some(Command::Stats)=>if let Some(call)=&mut room.call {call.peer.pin_mut().stats()},
+                Some(Command::ShareRtt(enabled))=>room.share_rtt=enabled,
                 Some(Command::Mark(key,x,y,pin))=>room.mark(&key,x,y,pin),
                 Some(Command::Share(enable))=>{
                     if enable && room.screen.is_none() && room.chooser.is_empty() {
@@ -3157,6 +3172,7 @@ mod tests {
         room.stage = Stage::Room;
         room.endpoint = "original".into();
         room.moderator = true;
+        room.share_rtt = true;
         room.quality(720);
         room.levels.insert("gone".into(), 50);
         let (tx, mut out) = mpsc::unbounded_channel();
@@ -3176,6 +3192,7 @@ mod tests {
         assert!(!room.moderator && !room.reconnecting);
         assert!(!room.join.mic && room.join.camera);
         assert_eq!(room.screen_height, 720);
+        assert!(room.share_rtt);
         assert!(!room.levels.contains_key("gone"));
         assert_eq!(room.levels.get("bob"), Some(&42));
         assert!(room.solo.contains("bob"));
@@ -4177,6 +4194,32 @@ mod tests {
         ] {
             assert!(answer.lines().any(|l| l == line), "missing {line}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn rtt_sharing_requires_permission_and_sends_only_latency() -> Result<()> {
+        let server = meeting_server()?;
+        let (mut room, _out) = incoming_call(&server)?;
+        let (tx, mut outgoing) = mpsc::channel(8);
+        let call = room.call.as_mut().unwrap();
+        call.marks = Some(tx);
+        call.bridge_ready = true;
+        let report = r#"{"rtt":76,"streams":[{"ssrc":31}],"send":{"loss":12}}"#;
+        room.stats(report);
+        assert!(outgoing.try_recv().is_err());
+        room.share_rtt = true;
+        room.stats(report);
+        let msg: serde_json::Value = serde_json::from_str(&outgoing.try_recv()?)?;
+        assert_eq!(msg, json!({"colibriClass":"EndpointStats","jvbRTT":76}));
+        room.stats(r#"{"streams":[]}"#);
+        room.stats(r#"{"streams":[],"rtt":60001}"#);
+        room.call.as_mut().unwrap().bridge_ready = false;
+        room.stats(report);
+        room.call.as_mut().unwrap().bridge_ready = true;
+        room.share_rtt = false;
+        room.stats(report);
+        assert!(outgoing.try_recv().is_err());
         Ok(())
     }
 

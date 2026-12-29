@@ -16,6 +16,8 @@ Item {
         property string reaction
         property int chimes
         property int polls
+        property var rttChanges
+        function share_rtt(enabled) { rttChanges.push(enabled) }
         function stats() { ++polls }
         signal update(string kind, string data)
         function chat_sound() { ++chimes }
@@ -37,6 +39,7 @@ Item {
         function init() {
             stub.chimes = 0
             stub.polls = 0
+            stub.rttChanges = []
             room.book.storage = StandardPaths.writableLocation(StandardPaths.TempLocation)
                 + "/jitsi-quality-" + Date.now() + ".ini"
             room.join("https://meet.example/demo", "Аня", "")
@@ -45,6 +48,30 @@ Item {
 
         function cleanup() {
             stub.update("end", "")
+        }
+
+        function test_shareRttOnlyForThisMeeting() {
+            const view = createTemporaryObject(meeting, root)
+            const tools = findChild(view, "meetingTools")
+            tools.click()
+            const toggle = findChild(tools, "shareRtt")
+            verify(!!toggle, "RTT sharing switch")
+            verify(!toggle.checked)
+            stub.update("stats", '{"streams":[],"rtt":58}')
+            compare(tools.rtt, "58 мс")
+            compare(stub.rttChanges, [])
+            toggle.click()
+            compare(stub.rttChanges, [true])
+            stub.update("reconnecting", "1")
+            stub.update("rejoined", '["guest"]')
+            verify(toggle.checked)
+            toggle.click()
+            compare(stub.rttChanges, [true, false])
+            toggle.click()
+            stub.update("end", "")
+            room.join("https://meet.example/new", "Аня", "")
+            verify(!toggle.checked)
+            compare(stub.rttChanges, [true, false, true])
         }
 
         function test_networkLevels() {

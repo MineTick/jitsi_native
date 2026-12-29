@@ -113,6 +113,10 @@ ActionButton {
                 root.updateStats(report, Date.now())
         }
         function onMediaReset() { root.samples = ({}) }
+        function onJoinedChanged() {
+            if (!root.session.joined)
+                shareRtt.checked = false
+        }
     }
 
     PanelDialog {
@@ -125,7 +129,7 @@ ActionButton {
             root.outgoing = ""
         }
         contentItem: ColumnLayout {
-            spacing: 12
+            spacing: panel.parent.height < 500 ? 8 : 12
             RowLayout {
                 Label {
                     text: qsTr("Статистика связи")
@@ -144,6 +148,13 @@ ActionButton {
                 color: "#99bbf3"
                 wrapMode: Text.Wrap
                 Layout.fillWidth: true
+            }
+            AnimatedSwitch {
+                id: shareRtt
+                objectName: "shareRtt"
+                text: qsTr("Показывать мою задержку участникам этой встречи")
+                enabled: root.session.joined
+                onToggled: root.session.backend.share_rtt(checked)
             }
             Label {
                 text: root.outgoing
@@ -201,13 +212,6 @@ ActionButton {
                     text: qsTr("Пока нет входящих потоков")
                     color: "#bfc1d8"
                 }
-            }
-            Label {
-                text: qsTr("RTT участника до моста виден, если его клиент передаёт данные.")
-                color: "#bfc1d8"
-                font.pixelSize: 14
-                wrapMode: Text.Wrap
-                Layout.fillWidth: true
             }
             Rectangle { implicitHeight: 1; color: "#3d3d3d"; Layout.fillWidth: true }
             RowLayout {

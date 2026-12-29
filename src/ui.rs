@@ -79,6 +79,8 @@ pub mod ffi {
         #[qinvokable]
         fn stats(self: &Conference);
         #[qinvokable]
+        fn share_rtt(self: &Conference, enabled: bool);
+        #[qinvokable]
         fn mark(self: &Conference, key: &QString, x: f64, y: f64, pin: bool);
         #[qinvokable]
         fn snapshot(self: &Conference, ssrc: u32);
@@ -101,6 +103,7 @@ pub enum Command {
     Mix(String, u32, bool),
     Video(String, i32, bool),
     Stats,
+    ShareRtt(bool),
     Mark(String, f64, f64, bool),
     Chat(String),
     ChatSound,
@@ -221,6 +224,12 @@ impl ffi::Conference {
     fn stats(&self) {
         if let Some(tx) = &self.tx {
             let _ = tx.send(Command::Stats);
+        }
+    }
+
+    fn share_rtt(&self, enabled: bool) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Command::ShareRtt(enabled));
         }
     }
 
