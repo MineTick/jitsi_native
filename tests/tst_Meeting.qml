@@ -267,6 +267,31 @@ Item {
             verify(!view.chatDetached)
         }
 
+        function test_switchPanels() {
+            const view = createTemporaryObject(meeting, root)
+            view.chatOpen = true
+            tryCompare(view, "chatProgress", 1)
+            const field = findChild(view, "chatInput")
+            field.text = "Черновик"
+            field.forceActiveFocus()
+            view.peopleOpen = true
+            tryVerify(() => view.peopleProgress > 0)
+            verify(!field || !field.enabled)
+            view.chatOpen = true
+            tryCompare(view, "peopleProgress", 0)
+            compare(findChild(view, "chatInput").text, "Черновик")
+            view.peopleOpen = true
+            tryCompare(view, "peopleProgress", 1)
+            tryVerify(() => !findChild(view, "chatInput"))
+            view.chatOpen = true
+            tryCompare(view, "peopleProgress", 0)
+            const edit = findChild(view, "chatInput")
+            verify(edit.enabled)
+            edit.forceActiveFocus()
+            tryCompare(edit, "activeFocus", true)
+            compare(edit.text, "Черновик")
+        }
+
         function test_reverseChat() {
             const view = createTemporaryObject(meeting, root)
             verify(!!view, "Component exists")

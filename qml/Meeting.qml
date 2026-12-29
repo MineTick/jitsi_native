@@ -16,6 +16,11 @@ Item {
     property string chatDraft
     property bool peopleOpen: false
     property bool showingPeople: false
+    property real peopleProgress: showingPeople ? 1 : 0
+    Behavior on peopleProgress {
+        enabled: root.chatProgress > 0 && !root.chatDetached
+        Tween { ms: 200; easing.type: Easing.InOutSine }
+    }
     property real chatProgress: chatOpen || peopleOpen ? 1 : 0
     Behavior on chatProgress { Tween {} }
     onChatOpenChanged: if (chatOpen) {
@@ -273,8 +278,10 @@ Item {
                     }
                 }
             }
-            Item {
+            Rectangle {
                 id: sidebar
+                radius: 14
+                color: "#141414"
                 enabled: root.chatOpen || root.peopleOpen
                 width: Math.min(354, root.width * 0.4)
                 height: parent.height
@@ -282,7 +289,10 @@ Item {
                 opacity: root.chatProgress
                 Loader {
                     anchors.fill: parent
-                    active: root.showingPeople && root.chatProgress > 0
+                    active: (root.showingPeople || root.peopleProgress > 0) && root.chatProgress > 0
+                    enabled: root.peopleOpen
+                    opacity: Math.max(0, 2 * root.peopleProgress - 1)
+                    transform: Translate { x: 16 * (1 - root.peopleProgress) }
                     sourceComponent: Participants {
                         session: root.session
                         onOptions: key => root.manage(key)
@@ -292,7 +302,11 @@ Item {
                 Loader {
                     parent: root.chatDetached ? chatWindow.contentItem : sidebar
                     anchors.fill: parent
-                    active: root.chatDetached || (!root.showingPeople && (root.chatOpen || root.chatProgress > 0))
+                    active: root.chatDetached || ((!root.showingPeople || root.peopleProgress < 1)
+                        && (root.chatOpen || root.chatProgress > 0))
+                    enabled: root.chatDetached || root.chatOpen
+                    opacity: root.chatDetached ? 1 : Math.max(0, 1 - 2 * root.peopleProgress)
+                    transform: Translate { x: root.chatDetached ? 0 : -16 * root.peopleProgress }
                     sourceComponent: Chat {
                         detached: root.chatDetached
                         draft: root.chatDraft
