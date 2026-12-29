@@ -127,6 +127,7 @@ int run_desktop() {
   auto pip = install_pip(app);
 #endif
   app.setApplicationName("Jitsi Native");
+  app.setApplicationVersion(QStringLiteral(JITSI_VERSION));
   setupEmojiFont();
   app.styleHints()->setColorScheme(Qt::ColorScheme::Dark);
   QQuickWindow::setTextRenderType(QQuickWindow::NativeTextRendering);

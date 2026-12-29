@@ -9,7 +9,7 @@ Flickable {
     required property var session
     readonly property bool compact: height < 500
     readonly property real headerHeight: actions.height + 24
-    contentWidth: Math.max(width, 600)
+    contentWidth: Math.max(width, 600, (brand.implicitWidth + actions.implicitWidth + 16) / 0.89)
     contentHeight: Math.max(height, headerHeight + content.implicitHeight + 8)
     boundsBehavior: Flickable.StopAtBounds
     ScrollBar.vertical: ScrollBar {}
@@ -36,6 +36,21 @@ Flickable {
             font.weight: Font.DemiBold
             color: "white"
             anchors.verticalCenter: parent.verticalCenter
+        }
+        Label {
+            objectName: "appVersion"
+            anchors.verticalCenter: parent.verticalCenter
+            text: "v" + Qt.application.version
+            visible: Qt.application.version !== ""
+            font.pixelSize: 12
+            font.weight: Font.Medium
+            color: "#cec9ff"
+            padding: 3
+            leftPadding: 8
+            rightPadding: 8
+            background: Rectangle { radius: 7; color: "#27233e" }
+            opacity: Math.max(0, root.entrance * 2 - 1)
+            scale: 0.88 + 0.12 * opacity
         }
     }
 
@@ -101,6 +116,7 @@ Flickable {
 
         Item {
             id: preview
+            scale: 0.96 + 0.04 * root.entrance
             Layout.fillWidth: true
             Layout.preferredWidth: 560
             Layout.preferredHeight: Math.min(width * 0.76, root.height - 180)
@@ -157,6 +173,7 @@ Flickable {
 
         ColumnLayout {
             id: form
+            opacity: Math.max(0, 1 - (1 - root.entrance) * 1.5)
             spacing: root.compact ? 6 : 12
             Layout.fillWidth: false
             Layout.preferredWidth: Math.min(380, root.width * 0.34)

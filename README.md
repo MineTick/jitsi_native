@@ -6,6 +6,8 @@
 
 [Готовые сборки](https://github.com/MineTick/jitsi_native/releases) для Linux и macOS выходят вместе как предварительный релиз после успешной [сборки ветки `main`](https://github.com/MineTick/jitsi_native/actions/workflows/build.yml).
 
+Версия указана рядом с Jitsi Meet на главном экране. В сборках GitHub после `+` виден номер сборки и попытки запуска.
+
 ## Linux
 
 Скачайте `Jitsi-Native-Linux-x86_64.tar.gz` со [страницы релизов](https://github.com/MineTick/jitsi_native/releases). Распакуйте архив и запустите `./install.sh` из папки `jitsi-native`. Сборка рассчитана на Ubuntu 26.04 x86‑64. Qt и GStreamer с плагинами нужно установить отдельно.

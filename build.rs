@@ -51,6 +51,13 @@ fn pip_support() -> Option<Vec<PathBuf>> {
 }
 
 fn main() {
+    let mut version = env!("CARGO_PKG_VERSION").to_owned();
+    if let (Some(run), Some(attempt)) = (
+        option_env!("GITHUB_RUN_NUMBER"),
+        option_env!("GITHUB_RUN_ATTEMPT"),
+    ) {
+        version.push_str(&format!("+{run}.{attempt}"));
+    }
     println!("cargo:rerun-if-changed=src/native.h");
     println!("cargo:rerun-if-changed=src/audio.h");
     println!("cargo:rerun-if-changed=src/media_socket.h");
@@ -98,6 +105,7 @@ fn main() {
     // GStreamer headers do not change the Qt or CXX ABI
     unsafe {
         builder.cc_builder(|cc| {
+            cc.define("JITSI_VERSION", format!("\"{version}\"").as_str());
             cc.define("GST_USE_UNSTABLE_API", None);
             if let Some(nice) = &nice {
                 cc.define("JITSI_NATIVE_TCP_QUEUE", None);
