@@ -1,25 +1,21 @@
 #!/bin/bash
 set -eu -o pipefail
-cd "$(dirname "$0")"
 umask 077
-if [[ ${1:-} == --live ]]; then
-    {
-        pactl -f json list sink-inputs | jq -c '.[] | select(.properties["application.process.binary"] == "jitsi-native") | {sample_specification, buffer_latency_usec, sink_latency_usec, levels: [.volume[].value_percent]}'
-        pw-top -b -n 25 | LC_ALL=C gawk '
-        /QUANT.*RATE/ {tick++; next}
-        $1=="R" && (tolower($0) ~ /jitsi|rodecaster|gst-stream/ || /alsa_output/) {
-            sub(/^[^0-9]*/, "", $2)
-            print tick, ($0 ~ /alsa_output/ ? "sink" : "stream"), $2, $3, $4, $5, $6, $7, $8, $9
-            fflush()
-        }'
-    } | tee target/audio-live.log
-    exit
+if [[ $# -gt 1 || ${1:-} == --help ]]; then
+    echo "Использование: bash ${0##*/} [путь-к-jitsi-native | --live | --check]"
+    [[ $# -le 1 ]] && exit 0
+    exit 2
 fi
+if ! awk 'BEGIN {exit !systime()}' </dev/null 2>/dev/null; then
+    echo "Для диагностики нужен awk с поддержкой systime() (mawk или gawk)." >&2
+    exit 1
+fi
+
 export GST_DEBUG_NO_COLOR=1 GST_DEBUG='default:4,rtpjitterbuffer:5,audiodecoder:5,audiobasesink:6,pulsesink:4,opusdec:5,appsrc:5,audioaggregator:5,autoaudiosink:5,webrtcbin:4'
 unset GST_DEBUG_FILE
 export G_MESSAGES_DEBUG=libnice NICE_DEBUG=nice
 filter_audio() {
-    LC_ALL=C gawk '
+    LC_ALL=C awk '
 function event(name) {
     if (++counts[name] <= 6 || counts[name] % 50 == 0 || systime()-last[name] >= 2) {
         last[name]=systime()
@@ -81,8 +77,60 @@ if [[ ${1:-} == --check ]]; then
         '<audiomixer1:sink_0> Dropped 240 samples at running time' \
         'secret Keepalive STUN-CC REQ password=secret' "received 403: 'Forbidden' secret" \
         'Local selected pair: secret relay' 'secret lost consent' |
-        filter_audio | gawk '/secret|42 lost/{bad=1} /resync|underflow|RTP |decoded PCM|tiny gap filtered|Opus skipped|PCM dropped|mixer dropped|ICE |STUN 403/{n++} END{exit bad || n!=15}'
+        filter_audio | awk '/secret|42 lost/{bad=1} /resync|underflow|RTP |decoded PCM|tiny gap filtered|Opus skipped|PCM dropped|mixer dropped|ICE |STUN 403/{n++} END{exit bad || n!=15}'
     exit
 fi
-printf '%s\n' 'Диагностика звука записывается в target/audio.log'
-./target/release/jitsi-native 2>&1 | filter_audio >target/audio.log
+
+root=$(cd -- "$(dirname -- "$0")" && pwd)
+kind=audio
+if [[ ${1:-} == --live ]]; then
+    kind=audio-live
+else
+    client=${1:-}
+    if [[ $# == 1 ]]; then
+        [[ $client == */* ]] || client=./$client
+    elif [[ -x "$root/target/release/jitsi-native" ]]; then
+        client="$root/target/release/jitsi-native"
+    elif [[ -x "$HOME/.local/bin/jitsi-native" ]]; then
+        client="$HOME/.local/bin/jitsi-native"
+    else
+        client=$(type -P jitsi-native || true)
+    fi
+    if [[ ! -f "$client" || ! -x "$client" ]]; then
+        echo "Клиент не найден. Укажите путь к jitsi-native первым аргументом." >&2
+        exit 1
+    fi
+fi
+if [[ -f "$root/Cargo.toml" ]]; then
+    mkdir -p "$root/target"
+    log="$root/target/$kind.log"
+else
+    log=$(mktemp "$HOME/jitsi-$kind-XXXXXXXX.log")
+fi
+if [[ $kind == audio-live ]]; then
+    printf 'Отчёт: %s\n' "$log"
+    {
+        pactl -f json list sink-inputs | jq -c '
+            .[] | select(.properties["application.process.binary"] == "jitsi-native")
+            | {sample_specification: (.sample_specification | strings
+                   | select(test("^(u8|s(16|24|24-32|32)(le|be)|float32(le|be)|a-law|mu-law) [0-9]+ch [0-9]+Hz$"))),
+               buffer_latency_usec: (.buffer_latency_usec | numbers),
+               sink_latency_usec: (.sink_latency_usec | numbers),
+               levels: [.volume[].value_percent | strings | select(test("^[0-9]+%$"))]}'
+        pw-top -b -n 25 | LC_ALL=C awk '
+        /QUANT.*RATE/ {tick++; next}
+        $1=="R" && (tolower($0) ~ /jitsi|rodecaster|gst-stream/ || /alsa_output/) {
+            sub(/^[^0-9]*/, "", $2)
+            for (i=2; i<=9; i++)
+                if ($i !~ /^([0-9]+([.][0-9]+)?[num]?s?|---|[+][+][+])$/) next
+            print tick, ($0 ~ /alsa_output/ ? "sink" : "stream"), $2, $3, $4, $5, $6, $7, $8, $9
+            fflush()
+        }'
+    } | tee "$log"
+    exit
+fi
+printf 'Клиент: %s\nОтчёт: %s\nВоспроизведите проблему, затем закройте клиент.\n' "$client" "$log"
+status=0
+command -- "$client" 2>&1 | filter_audio >"$log" || status=$?
+printf 'Файл для отправки: %s\n' "$log"
+exit "$status"

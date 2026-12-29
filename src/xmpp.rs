@@ -1,6 +1,6 @@
 use crate::{
     config::Instance,
-    jingle::{self, Offer},
+    jingle::{self, Offer, H264},
     media::{ffi, Event, Events},
     portal::{self, Screen},
     transport::{self, Packet, Sender},
@@ -830,6 +830,8 @@ impl<'a> Room<'a> {
                     "h264"
                 }
                 .into();
+            } else if call.offer.extra_h264.is_some() {
+                codecs.push_str(",h264");
             }
             if let Some(mode) = call.offer.desktop {
                 codecs.push_str(if mode.hevc { ",h265" } else { ",vp9" });
@@ -1751,7 +1753,11 @@ impl<'a> Room<'a> {
             transport::video_log("offered h264", usize::from(offered("H264")));
             transport::video_log("offered h265", usize::from(hevc));
             transport::video_log("offered vp9", usize::from(vp9));
-            let mut prefer_h264 = preference != "vp8" && (!lossless || !offered("VP8"));
+            let mut avc = if preference == "vp8" || (lossless && offered("VP8")) {
+                H264::Disabled
+            } else {
+                H264::Send
+            };
             let first = match preference.as_str() {
                 "vp8" | "h264" => "",
                 "vp9" | "h265" => preference.as_str(),
@@ -1759,21 +1765,35 @@ impl<'a> Room<'a> {
                 _ => "vp9",
             };
             let parse = |h264, desktop| Offer::parse_video(j, self.join.audio, h264, desktop);
-            let mut offer = parse(prefer_h264, first)?;
-            if prefer_h264 {
+            let mut offer = parse(avc, first)?;
+            if avc == H264::Send {
                 transport::video_log("h264 compatible level", usize::from(offer.h264));
             }
-            if offer.h264 != 0 && !peer.pin_mut().enable_h264(offer.h264, offer.extra_vp8) {
-                prefer_h264 = false;
-                offer = parse(prefer_h264, first)?;
+            if offer.h264 != 0 {
+                let pt = offer
+                    .tracks
+                    .iter()
+                    .find(|t| t.kind == "video")
+                    .context("Не найден видеопоток H.264")?
+                    .pt;
+                transport::video_log("offered h264 pt", pt.into());
+                if !peer.pin_mut().enable_h264(offer.h264, offer.extra_vp8) {
+                    transport::video_log("h264 encoder unavailable", 1);
+                    avc = if offer.extra_vp8 != 0 && peer.pin_mut().receive_h264(pt, offer.h264) {
+                        H264::Receive
+                    } else {
+                        H264::Disabled
+                    };
+                    offer = parse(avc, first)?;
+                }
             }
             if let Some(mode) = offer.desktop {
                 if !peer.pin_mut().enable_desktop(mode.pt, mode.hevc, lossless) {
-                    offer = parse(prefer_h264, "")?;
+                    offer = parse(avc, "")?;
                 }
             }
             if first == "h265" && preference != "h265" && offer.desktop.is_none() && vp9 {
-                let fallback = parse(prefer_h264, "vp9")?;
+                let fallback = parse(avc, "vp9")?;
                 if fallback
                     .desktop
                     .is_some_and(|mode| peer.pin_mut().enable_desktop(mode.pt, false, lossless))
@@ -1784,12 +1804,36 @@ impl<'a> Room<'a> {
             if let Some(mode) = offer.desktop {
                 transport::video_log(
                     if mode.hevc {
+                        "negotiated h265 pt"
+                    } else {
+                        "negotiated vp9 pt"
+                    },
+                    mode.pt.into(),
+                );
+                transport::video_log(
+                    if mode.hevc {
                         "negotiated h265"
                     } else {
                         "negotiated vp9"
                     },
                     1,
                 );
+            }
+            if let Some(t) = offer.tracks.iter().find(|t| t.kind == "video") {
+                transport::video_log(
+                    if offer.h264 != 0 {
+                        "negotiated h264 pt"
+                    } else {
+                        "negotiated vp8 pt"
+                    },
+                    t.pt.into(),
+                );
+                if offer.extra_vp8 != 0 {
+                    transport::video_log("negotiated vp8 pt", offer.extra_vp8.into());
+                }
+                if let Some((id, _)) = offer.extra_h264 {
+                    transport::video_log("negotiated h264 pt", id.into());
+                }
             }
             transport::video_log(
                 if offer.h264 != 0 {
@@ -4110,12 +4154,23 @@ mod tests {
         );
         room.jingle(Document::parse(&offer)?.root_element(), "room/focus")?;
         assert!(stanza(&mut out).contains("session-accept"));
-        assert!(stanza(&mut out)
-            .contains("<jitsi_participant_codecList>h264,vp8,vp9</jitsi_participant_codecList>"));
+        let presence = stanza(&mut out);
         let call = room.call.unwrap();
-        assert_eq!(call.offer.h264, 31);
+        if call.offer.h264 == 0 {
+            assert_eq!(call.offer.tracks[0].pt, 100);
+            assert_eq!(call.offer.extra_h264, Some((107, 31)));
+            assert!(presence.contains(
+                "<jitsi_participant_codecList>vp8,h264,vp9</jitsi_participant_codecList>"
+            ));
+        } else {
+            assert_eq!(call.offer.h264, 31);
+            assert!(presence.contains(
+                "<jitsi_participant_codecList>h264,vp8,vp9</jitsi_participant_codecList>"
+            ));
+        }
         let answer = call.trickle_answer.unwrap();
         for line in [
+            "a=rtpmap:107 H264/90000",
             "a=rtcp-fb:100 nack",
             "a=rtcp-fb:101 nack pli",
             "a=rtcp-fb:107 nack",

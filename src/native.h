@@ -16,6 +16,7 @@ public:
   explicit Media(rust::Box<Events> events);
   ~Media();
   bool enable_h264(uint8_t level, uint8_t extra_vp8);
+  bool receive_h264(uint8_t pt, uint8_t level);
   bool enable_desktop(uint8_t pt, bool hevc, bool send);
   void track(bool video, uint8_t pt, uint32_t ssrc, uint32_t opus_bitrate,
              bool stereo, uint8_t red);

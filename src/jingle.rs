@@ -15,10 +15,18 @@ pub struct Track {
     pub ssrc: u32,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum H264 {
+    Send,
+    Receive,
+    Disabled,
+}
+
 pub struct Offer {
     pub tracks: Vec<Track>,
     pub h264: u8,
     pub extra_vp8: u8,
+    pub extra_h264: Option<(u8, u8)>,
     pub desktop: Option<Desktop>,
     pub opus_bitrate: u32,
     pub stereo: bool,
@@ -57,11 +65,7 @@ impl Desktop {
             || !(96..=127).contains(&pt)
             || !p.attribute("name")?.eq_ignore_ascii_case(mode.codec())
             || p.attribute("clockrate") != Some("90000")
-            || jingle.descendants().any(|other| {
-                other != p
-                    && other.has_tag_name("payload-type")
-                    && other.attribute("id").and_then(|v| v.parse::<u8>().ok()) == Some(pt)
-            })
+            || !unique_payload(jingle, p, pt)
         {
             return None;
         }
@@ -144,6 +148,14 @@ pub fn local_candidate(line: &str) -> Result<String> {
     Ok(xml)
 }
 
+fn unique_payload(jingle: Node, p: Node, pt: u8) -> bool {
+    !jingle.descendants().any(|other| {
+        other != p
+            && other.has_tag_name("payload-type")
+            && other.attribute("id").and_then(|v| v.parse::<u8>().ok()) == Some(pt)
+    })
+}
+
 fn h264_level(p: Node) -> Option<u8> {
     if !p.has_tag_name("payload-type")
         || !p.attribute("name")?.eq_ignore_ascii_case("H264")
@@ -198,18 +210,19 @@ impl Offer {
 
     #[cfg(test)]
     pub fn parse(jingle: Node, options: AudioOptions) -> Result<Self> {
-        Self::parse_video(jingle, options, true, "")
+        Self::parse_video(jingle, options, H264::Send, "")
     }
 
     pub fn parse_video(
         jingle: Node,
         options: AudioOptions,
-        prefer_h264: bool,
+        avc_mode: H264,
         desktop_codec: &str,
     ) -> Result<Self> {
         let mut tracks = Vec::new();
         let mut h264 = 0;
         let mut extra_vp8 = 0;
+        let mut extra_h264 = None;
         let mut desktop = None;
         let mut opus_bitrate = match options.bitrate {
             n @ (64_000 | 128_000 | 192_000) => n,
@@ -244,25 +257,33 @@ impl Offer {
                 } else {
                     None
                 };
-            let avc = if kind == "video" && prefer_h264 {
+            let avc = if kind == "video" && avc_mode != H264::Disabled {
                 desc.children()
-                    .filter_map(|p| Some((h264_level(p)?, p)))
-                    .max_by_key(|(level, _)| *level)
+                    .filter_map(|p| {
+                        let level = h264_level(p)?;
+                        let pt = p.attribute("id")?.parse().ok()?;
+                        unique_payload(jingle, p, pt).then_some((level, pt, p))
+                    })
+                    .max_by_key(|(level, ..)| *level)
             } else {
                 None
             };
-            let (payload, rtpmap) = if let Some((level, p)) = avc {
-                h264 = level;
-                extra_vp8 = standard
-                    .and_then(|v| v.attribute("id")?.parse().ok())
-                    .filter(|id| (96..=127).contains(id))
-                    .unwrap_or(0);
-                (p, "H264/90000")
-            } else if let Some(p) = standard {
-                (p, rtpmap)
-            } else {
-                continue;
-            };
+            let (payload, rtpmap) =
+                if let Some((level, _, p)) = avc.filter(|_| avc_mode == H264::Send) {
+                    h264 = level;
+                    extra_vp8 = standard
+                        .and_then(|v| v.attribute("id")?.parse().ok())
+                        .filter(|id| (96..=127).contains(id))
+                        .unwrap_or(0);
+                    (p, "H264/90000")
+                } else if let Some(p) = standard {
+                    if let Some((level, pt, _)) = avc {
+                        extra_h264 = Some((pt, level));
+                    }
+                    (p, rtpmap)
+                } else {
+                    continue;
+                };
             let pt: u8 = field(payload, "id")?.parse()?;
             let name = field(content, "name")?.to_owned();
             ensure!(
@@ -300,6 +321,9 @@ impl Offer {
             media.push_str(&format!("m={kind} 9 UDP/TLS/RTP/SAVPF {pt}"));
             if kind == "video" && extra_vp8 != 0 {
                 media.push_str(&format!(" {extra_vp8}"));
+            }
+            if let Some((id, _)) = extra_h264.filter(|_| kind == "video") {
+                media.push_str(&format!(" {id}"));
             }
             if let Some(mode) = desktop.filter(|_| kind == "video") {
                 media.push_str(&format!(" {}", mode.pt));
@@ -346,12 +370,15 @@ impl Offer {
                     mode.fmtp()
                 ));
             }
-            if kind == "video" && h264 != 0 {
+            if let Some((level, id, _)) = avc {
                 if extra_vp8 != 0 {
                     media.push_str(&format!("a=rtpmap:{extra_vp8} VP8/90000\r\n"));
                 }
+                if extra_h264.is_some() {
+                    media.push_str(&format!("a=rtpmap:{id} H264/90000\r\n"));
+                }
                 media.push_str(&format!(
-                    "a=fmtp:{pt} packetization-mode=1;profile-level-id=42e0{h264:02x}\r\n"
+                    "a=fmtp:{id} packetization-mode=1;profile-level-id=42e0{level:02x}\r\n"
                 ));
             }
             if kind == "audio" {
@@ -378,7 +405,12 @@ impl Offer {
                 }
             }
             let vp8 = standard.filter(|_| kind == "video" && extra_vp8 != 0);
-            for codec in std::iter::once(payload).chain(vp8).chain(secondary) {
+            let receive_avc = avc.filter(|_| extra_h264.is_some()).map(|(_, _, p)| p);
+            for codec in std::iter::once(payload)
+                .chain(vp8)
+                .chain(receive_avc)
+                .chain(secondary)
+            {
                 let id = field(codec, "id")?.parse::<u8>()?;
                 for fb in codec.children().filter(|n| n.has_tag_name("rtcp-fb")) {
                     let feedback = match (field(fb, "type")?, fb.attribute("subtype").unwrap_or(""))
@@ -419,6 +451,7 @@ impl Offer {
             tracks,
             h264,
             extra_vp8,
+            extra_h264,
             desktop,
             opus_bitrate,
             stereo,
@@ -461,15 +494,6 @@ impl Offer {
             contents.push_str(&format!(
                 "<payload-type id='{pt}' name='{codec}' clockrate='{rate}' channels='{channels}'>"
             ));
-            if *kind == "video" && self.h264 != 0 {
-                ensure!(
-                    section
-                        .lines()
-                        .any(|l| l == format!("a=rtpmap:{pt} H264/90000")),
-                    "WebRTC отклонил H.264"
-                );
-                contents.push_str(&format!("<parameter name='packetization-mode' value='1'/><parameter name='profile-level-id' value='42e0{:02x}'/>",self.h264));
-            }
             if *kind == "audio" {
                 if self.stereo {
                     contents.push_str("<parameter name='sprop-stereo' value='1'/>");
@@ -483,7 +507,17 @@ impl Offer {
                     contents.push_str("<parameter name='useinbandfec' value='1'/>");
                 }
             }
-            finish_payload(&mut contents, section, *pt);
+            if *kind == "video" && self.h264 != 0 {
+                finish_h264(&mut contents, section, *pt, self.h264)?;
+            } else {
+                finish_payload(&mut contents, section, *pt);
+            }
+            if let Some((id, level)) = self.extra_h264.filter(|_| *kind == "video") {
+                contents.push_str(&format!(
+                    "<payload-type id='{id}' name='H264' clockrate='90000' channels='1'>"
+                ));
+                finish_h264(&mut contents, section, id, level)?;
+            }
             if let Some(mode) = self.desktop.filter(|_| *kind == "video") {
                 let id = mode.pt;
                 let codec = mode.codec();
@@ -545,6 +579,17 @@ impl Offer {
             transport(section(answer, index)?, &candidates, false)?
         ))
     }
+}
+
+fn finish_h264(contents: &mut String, section: &str, pt: u8, level: u8) -> Result<()> {
+    let mapping = format!("a=rtpmap:{pt} H264/90000");
+    ensure!(
+        section.lines().any(|l| l == mapping),
+        "WebRTC отклонил H.264"
+    );
+    contents.push_str(&format!("<parameter name='packetization-mode' value='1'/><parameter name='profile-level-id' value='42e0{level:02x}'/>"));
+    finish_payload(contents, section, pt);
+    Ok(())
 }
 
 fn finish_payload(contents: &mut String, section: &str, pt: u8) {
@@ -612,7 +657,7 @@ mod tests {
             Offer::parse_video(
                 Document::parse(xml)?.root_element(),
                 AudioOptions::default(),
-                false,
+                H264::Disabled,
                 mode,
             )
         };
@@ -677,6 +722,50 @@ mod tests {
     }
 
     #[test]
+    fn vp8_sender_keeps_h264_screen_reception() -> Result<()> {
+        let xml = format!(
+            "<jingle><content name='v'><description media='video'>
+             <payload-type name='VP8' id='100'><rtcp-fb type='nack'/></payload-type>
+             <payload-type name='H264' id='107' clockrate='90000'>
+             <parameter name='profile-level-id' value='42e01f;packetization-mode=1;'/>
+             <rtcp-fb type='nack' subtype='pli'/></payload-type>
+             <payload-type name='VP9' id='101' clockrate='90000'/>
+             </description><transport ufrag='test' pwd='secret'><fingerprint hash='sha-256'>
+             {}</fingerprint></transport></content></jingle>",
+            ["AA"; 32].join(":")
+        );
+        let parse = |xml: &str| {
+            Offer::parse_video(
+                Document::parse(xml)?.root_element(),
+                AudioOptions::default(),
+                H264::Receive,
+                "vp9",
+            )
+        };
+        let offer = parse(&xml)?;
+        assert_eq!(offer.tracks[0].pt, 100);
+        assert!(offer.sdp.contains("a=rtpmap:107 H264/90000"));
+        let reply = offer.accept(&offer.sdp, "test")?;
+        let parsed = parse(&format!("<jingle>{reply}</jingle>"))?;
+        assert!(parsed
+            .sdp
+            .contains("a=fmtp:107 packetization-mode=1;profile-level-id=42e01f"));
+        assert!(parsed.sdp.contains("a=rtcp-fb:107 nack pli"));
+        assert!(!parsed.sdp.contains("a=rtcp-fb:100 nack pli"));
+        assert!(parsed.sdp.contains("a=rtpmap:101 VP9/90000"));
+        assert!(parse(&xml.replace("id='107'", "id='100'"))?
+            .extra_h264
+            .is_none());
+        assert!(parse(&xml.replace("42e01f", "64001f"))?
+            .extra_h264
+            .is_none());
+        assert!(parse(&xml.replace("id='107'", "id='119'"))?
+            .sdp
+            .contains("a=rtpmap:119 H264/90000"));
+        Ok(())
+    }
+
+    #[test]
     fn h264_jicofo_parameters_require_unambiguous_packetization() -> Result<()> {
         for (profile, mode, expected) in [
             (
@@ -733,8 +822,12 @@ mod tests {
             if profile == "42e01f" {
                 assert_eq!(offer.h264, 31);
             }
-            let fallback =
-                Offer::parse_video(doc.root_element(), AudioOptions::default(), false, "")?;
+            let fallback = Offer::parse_video(
+                doc.root_element(),
+                AudioOptions::default(),
+                H264::Disabled,
+                "",
+            )?;
             assert_eq!(fallback.tracks[0].pt, 100);
         }
         Ok(())
@@ -803,6 +896,7 @@ mod tests {
             desktop: None,
             h264: 0,
             extra_vp8: 0,
+            extra_h264: None,
             opus_bitrate: OPUS_BITRATE,
             stereo: false,
             red: 0,

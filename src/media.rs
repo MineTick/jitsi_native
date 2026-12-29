@@ -41,6 +41,7 @@ pub mod ffi {
         fn recalculate_latency(self: Pin<&mut Media>);
         fn new_media(events: Box<Events>) -> UniquePtr<Media>;
         fn enable_h264(self: Pin<&mut Media>, level: u8, extra_vp8: u8) -> bool;
+        fn receive_h264(self: Pin<&mut Media>, pt: u8, level: u8) -> bool;
         fn enable_desktop(self: Pin<&mut Media>, pt: u8, hevc: bool, send: bool) -> bool;
         fn track(
             self: Pin<&mut Media>,
@@ -127,7 +128,7 @@ impl Events {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::jingle::{Desktop, Offer, Track};
+    use crate::jingle::{Desktop, Offer, Track, H264};
     use anyhow::Result;
     use std::time::Duration;
 
@@ -228,10 +229,13 @@ mod tests {
         let (b, mut b_rx) = mpsc::unbounded_channel();
         let mut caller = ffi::new_media(Box::new(Events(a)));
         let mut client = ffi::new_media(Box::new(Events(b)));
+        // The level 3.1 viewer can decode H.264 but only sends VP8.
+        let vp8_viewer = network && h264 == 31;
         let mut source = Offer {
             desktop: mode,
-            h264,
-            extra_vp8: if h264 != 0 { 101 } else { 0 },
+            h264: if vp8_viewer { 0 } else { h264 },
+            extra_vp8: if h264 != 0 && !vp8_viewer { 101 } else { 0 },
+            extra_h264: vp8_viewer.then_some((107, h264)),
             opus_bitrate: crate::jingle::OPUS_BITRATE,
             stereo: enhanced,
             red: if enhanced { 112 } else { 0 },
@@ -239,9 +243,10 @@ mod tests {
             candidates: Vec::new(),
             tracks: Vec::new(),
         };
-        if h264 != 0 {
+        if vp8_viewer {
+            assert!(caller.pin_mut().receive_h264(107, h264));
+        } else if h264 != 0 {
             assert!(caller.pin_mut().enable_h264(h264, source.extra_vp8));
-            assert!(client.pin_mut().enable_h264(h264, source.extra_vp8));
         }
         if let Some(m) = mode {
             assert!(caller.pin_mut().enable_desktop(m.pt, m.hevc, false));
@@ -274,19 +279,33 @@ mod tests {
             Some(_) => "vp9",
             None => "",
         };
+        let avc = if h264 != 0 {
+            H264::Send
+        } else {
+            H264::Disabled
+        };
         let offer = Offer::parse_video(
             roxmltree::Document::parse(&xml)?.root_element(),
             options,
-            h264 != 0,
+            avc,
             desktop_codec,
         )?;
         let check_codecs = |side: &Offer| {
             assert_eq!(side.red, source.red);
             assert_eq!(side.h264, source.h264);
             assert_eq!(side.extra_vp8, source.extra_vp8);
+            assert_eq!(side.extra_h264, source.extra_h264);
             assert_eq!(side.desktop, mode);
         };
-        check_codecs(&offer);
+        if vp8_viewer {
+            assert_eq!(offer.tracks[1].pt, 107);
+            assert_eq!(offer.extra_vp8, 100);
+        } else {
+            check_codecs(&offer);
+        }
+        if h264 != 0 {
+            assert!(client.pin_mut().enable_h264(offer.h264, offer.extra_vp8));
+        }
         for t in &offer.tracks {
             client.pin_mut().track(
                 t.kind == "video",
@@ -298,7 +317,7 @@ mod tests {
             )?;
         }
         let answer = client.pin_mut().negotiate(&offer.sdp)?;
-        if offer.extra_vp8 != 0 {
+        if offer.extra_vp8 == 101 {
             assert!(answer.lines().any(|l| l == "a=rtcp-fb:101 nack"));
             assert!(!answer.contains("a=rtcp-fb:101 nack pli"));
         }
@@ -320,7 +339,12 @@ mod tests {
             assert_eq!(value, fingerprint);
         }
         assert!(accept.contains("client-a0") && accept.contains("client-v0"));
-        let remote = Offer::parse_video(doc.root_element(), options, h264 != 0, desktop_codec)?;
+        let remote = Offer::parse_video(
+            doc.root_element(),
+            options,
+            if vp8_viewer { H264::Receive } else { avc },
+            desktop_codec,
+        )?;
         check_codecs(&remote);
         if mode.is_some() {
             assert!(remote.candidates.is_empty());

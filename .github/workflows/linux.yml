@@ -40,7 +40,11 @@ jobs:
           ./jitsi-dev build
       - name: Package the client and installer
         run: |
+          for script in diagnose.sh diagnose-audio.sh diagnose-video.sh; do
+            bash "$script" --check
+          done
           tar -czf target/Jitsi-Native-Linux-x86_64.tar.gz --transform='s,^,jitsi-native/,' \
+            diagnose.sh diagnose-audio.sh diagnose-video.sh \
             target/release/jitsi-native install.sh packaging/jitsi-native.desktop \
             packaging/jitsi-native.svg LICENSE NOTICE sounds/LICENSE emoji/LICENSE
       - uses: actions/upload-artifact@v7

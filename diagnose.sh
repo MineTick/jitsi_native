@@ -1,14 +1,21 @@
 #!/bin/bash
-set -eu
-cd "$(dirname "$0")"
+set -eu -o pipefail
 umask 077
-log=target/connection.log
+if [[ $# -gt 1 || ${1:-} == --help ]]; then
+    echo "Использование: bash ${0##*/} [путь-к-jitsi-native | --check]"
+    [[ $# -le 1 ]] && exit 0
+    exit 2
+fi
+if ! awk 'BEGIN {exit !systime()}' </dev/null 2>/dev/null; then
+    echo "Для диагностики нужен awk с поддержкой systime() (mawk или gawk)." >&2
+    exit 1
+fi
+
 export GST_DEBUG_NO_COLOR=1 GST_DEBUG='webrtc*:6,webrtcbin:7,dtls*:6,nice*:6'
 unset GST_DEBUG_FILE
 export G_MESSAGES_DEBUG=libnice NICE_DEBUG=nice
-set -o pipefail
 filter_connection_events() {
-LC_ALL=C gawk '
+LC_ALL=C awk '
 function note(event) {
     count[event]++
     if (count[event] <= 8 || count[event] % 50 == 0) {
@@ -16,10 +23,14 @@ function note(event) {
         fflush()
     }
 }
-BEGIN {start=systime(); note("start")}
+BEGIN {
+    state="(new|gathering|complete|checking|connecting|connected|completed|failed|disconnected|closed)[(][0-9][)]"
+    start=systime()
+    note("start")
+}
 BEGIN {if (ENVIRON["JITSI_NATIVE_RELAY"]=="1") note("relay only")}
 BEGIN {if (ENVIRON["JITSI_NATIVE_RELAY"]=="udp") note("relay only UDP first")}
-match($0, /(ICE (gathering|connection)|Peer connection) state change from [a-z]+\([0-9]+\) to [a-z]+\([0-9]+\)/) {note(substr($0,RSTART,RLENGTH))}
+match($0, "(ICE (gathering|connection)|Peer connection) state change from " state " to " state) {note(substr($0,RSTART,RLENGTH))}
 /produced ICE candidate/ && match($0, /typ (host|srflx|prflx|relay)/) {note("local " substr($0,RSTART,RLENGTH))}
 /adding ICE candidate/ {note("remote candidate")}
 /validating turn server/ {note("TURN configured")}
@@ -53,7 +64,7 @@ END {note("end")}
 }
 
 if [[ ${1:-} == --check ]]; then
-    JITSI_NATIVE_RELAY=udp filter_connection_events <<'LOG' | gawk '/secret|192\.0\.2\.1|0xabc/{fail=1} /completed\(3\)|DTLS received 1198|DTLS connected|relay only UDP first/{n++} END{exit fail || n != 4}'
+    JITSI_NATIVE_RELAY=udp filter_connection_events <<'LOG' | awk '/secret|192\.0\.2\.1|0xabc/{fail=1} /completed\(3\)|DTLS received 1198|DTLS connected|relay only UDP first/{n++} END{exit fail || n != 4}'
 validating turn server, turns://name:secret@192.0.2.1:443
 ICE connection state change from checking(1) to completed(3)
 dtlsconnection process start: role=client buf=(0xabc:0/1198)
@@ -63,5 +74,29 @@ LOG
     exit 0
 fi
 
-printf 'Диагностика подключения - %s/%s\n' "$PWD" "$log"
-./target/release/jitsi-native 2>&1 | filter_connection_events | tee "$log"
+root=$(cd -- "$(dirname -- "$0")" && pwd)
+client=${1:-}
+if [[ $# == 1 ]]; then
+    [[ $client == */* ]] || client=./$client
+elif [[ -x "$root/target/release/jitsi-native" ]]; then
+    client="$root/target/release/jitsi-native"
+elif [[ -x "$HOME/.local/bin/jitsi-native" ]]; then
+    client="$HOME/.local/bin/jitsi-native"
+else
+    client=$(type -P jitsi-native || true)
+fi
+if [[ ! -f "$client" || ! -x "$client" ]]; then
+    echo "Клиент не найден. Укажите путь к jitsi-native первым аргументом." >&2
+    exit 1
+fi
+if [[ -f "$root/Cargo.toml" ]]; then
+    mkdir -p "$root/target"
+    log="$root/target/connection.log"
+else
+    log=$(mktemp "$HOME/jitsi-connection-XXXXXXXX.log")
+fi
+printf 'Клиент: %s\nОтчёт: %s\nВоспроизведите проблему, затем закройте клиент.\n' "$client" "$log"
+status=0
+command -- "$client" 2>&1 | filter_connection_events | tee "$log" || status=$?
+printf 'Файл для отправки: %s\n' "$log"
+exit "$status"
