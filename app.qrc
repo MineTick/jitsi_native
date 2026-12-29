@@ -5,6 +5,7 @@
   <file>qml/Meeting.qml</file>
   <file>qml/Session.qml</file>
   <file>qml/components/ActionButton.qml</file>
+  <file>qml/components/AnimatedSwitch.qml</file>
   <file>qml/components/Avatar.qml</file>
   <file>qml/components/AudioDialog.qml</file>
   <file>qml/components/Chat.qml</file>
@@ -16,6 +17,7 @@
   <file>qml/components/ChromaticTextField.qml</file>
   <file>qml/components/DeviceControls.qml</file>
   <file>qml/components/Glyph.qml</file>
+  <file>qml/components/AnimatedToolTip.qml</file>
   <file>qml/components/IconButton.qml</file>
   <file>qml/components/LinkButtons.qml</file>
   <file>qml/components/Participants.qml</file>
