@@ -46,7 +46,7 @@ jobs:
               done
             done
           done
-          sed -i '' "s|^prefix=.*|prefix=$gst|" "$gst"/lib/pkgconfig/*.pc
+          find "$gst/lib/pkgconfig" -type f -name '*.pc' -exec sed -i '' "s|^prefix=.*|prefix=$gst|" {} +
           echo "GSTREAMER_ROOT=$gst" >> "$GITHUB_ENV"
       - name: Build and verify the Intel app
         run: bash packaging/macos/build.sh

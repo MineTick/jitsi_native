@@ -19,7 +19,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            ca-certificates git build-essential cargo cmake pkg-config python3 \
+            ca-certificates git build-essential cargo lld cmake pkg-config python3 \
             qt6-base-dev qt6-declarative-dev qt6-qpa-plugins qt6-svg-plugins \
             qml6-module-qtcore qml6-module-qtqml-workerscript qml6-module-qtmultimedia \
             qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-dialogs \
@@ -32,6 +32,8 @@ jobs:
         with:
           persist-credentials: false
       - name: Build and verify startup
+        env:
+          RUSTFLAGS: -C link-arg=-fuse-ld=lld
         run: |
           cargo fetch --locked
           ./jitsi-dev build
