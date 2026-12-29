@@ -11,6 +11,7 @@ Item {
     QtObject {
         id: stub
         signal update(string kind, string data)
+        function stats() {}
         function join() { update("joined", "voice") }
         function devices() {}
         function voice(key, level) { update("voice", JSON.stringify([key, level])) }

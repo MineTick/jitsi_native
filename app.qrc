@@ -23,6 +23,7 @@
   <file>qml/components/Participants.qml</file>
   <file>qml/components/MemberDialog.qml</file>
   <file>qml/components/MeetingTools.qml</file>
+  <file>qml/components/NetworkLevel.qml</file>
   <file>qml/components/ScreenMarks.qml</file>
   <file>qml/icons/pointer.svg</file>
   <file>qml/icons/stats.svg</file>

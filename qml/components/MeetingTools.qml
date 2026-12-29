@@ -22,7 +22,10 @@ ActionButton {
     Accessible.name: qsTr("Статистика и таймер")
     ToolTip.visible: hovered
     ToolTip.text: Accessible.name
-    onClicked: panel.open()
+    onClicked: {
+        panel.open()
+        session.backend.stats()
+    }
 
     function tick(now) {
         seconds = Math.max(0, Math.ceil((deadline - now) / 1000))
@@ -39,8 +42,8 @@ ActionButton {
         onTriggered: root.tick(Date.now())
     }
     Timer {
-        running: panel.visible
-        interval: 1000
+        running: root.session.joined && !root.session.reconnecting
+        interval: panel.visible ? 1000 : 3000
         repeat: true
         triggeredOnStart: true
         onTriggered: root.session.backend.stats()
@@ -50,38 +53,66 @@ ActionButton {
         const elapsed = now - previousTime
         const current = {}
         const rows = []
-        rtt = report.rtt === undefined ? "-" : report.rtt + qsTr(" мс")
-        sendingRed = report.red ?? session.codec.red ?? false
+        const reception = {}
         const s = report.send
-        outgoing = s ? qsTr("Ваш экран · %1 · %2p · %3 кадр/с · %4 кбит/с (цель %5)")
-            .arg(s.codec).arg(s.height).arg(s.fps).arg(s.kbps).arg(s.target)
-            + "\n" + qsTr("Кодирование %1 мс · Потери до моста %2")
-            .arg(s.encodeMs ?? "-").arg(s.loss === undefined ? "-" : s.loss.toFixed(1) + "%") : ""
+        if (session.tiles.count && session.tiles.get(0).key === "local") {
+            if (report.rtt !== undefined)
+                session.tiles.set(0, {rtt: report.rtt, rttTime: now})
+            session.tiles.set(0, {loss: s?.loss ?? -1, jitter: -1, networkTime: now})
+        }
         for (const stream of report.streams) {
             const index = session.find(stream.key)
             if (index < 0)
                 continue
             const peer = session.tiles.get(index)
             const prev = samples[stream.ssrc]
+            current[stream.ssrc] = {key: stream.key, bytes: stream.bytes, packets: stream.packets, lost: stream.lost}
+            const recent = prev?.key === stream.key && elapsed > 0 && elapsed < 15000
+            if (recent && stream.packets >= prev.packets) {
+                const received = stream.packets - prev.packets
+                const missing = stream.lost >= prev.lost ? stream.lost - prev.lost : -1
+                if (received || missing > 0) {
+                    // A healthy video stream should not mask gaps in speech
+                    const sample = reception[index] ?? {loss: -1, jitter: -1, networkTime: now}
+                    if (missing >= 0)
+                        sample.loss = Math.max(sample.loss, 100 * missing / (received + missing))
+                    sample.jitter = Math.max(sample.jitter, stream.jitter ?? -1)
+                    reception[index] = sample
+                }
+            }
+            if (!panel.visible)
+                continue
             const total = stream.packets + stream.lost
-            const rate = prev && prev.key === stream.key && elapsed > 0 && stream.bytes >= prev.bytes
+            const rate = recent && stream.bytes >= prev.bytes
                 ? Math.round((stream.bytes - prev.bytes) * 8 / elapsed) + qsTr(" кбит/с") : "-"
             const lost = total > 0 ? (stream.lost * 100 / total).toFixed(1) + "%" : "-"
             const jitter = stream.jitter === undefined ? "-" : stream.jitter + qsTr(" мс")
             const latency = now - peer.rttTime < 15000 ? peer.rtt + qsTr(" мс") : "-"
             const kind = stream.kind === "audio" ? qsTr("Звук") : stream.kind === "screen" ? qsTr("Экран") : qsTr("Камера")
             rows.push({title: session.displayName(peer.key, peer.name), kind, rate, lost, jitter, latency})
-            current[stream.ssrc] = {key: stream.key, bytes: stream.bytes}
         }
-        streams = rows
+        for (const index in reception)
+            session.tiles.set(Number(index), reception[index])
         samples = current
         previousTime = now
+        if (!panel.visible)
+            return
+        streams = rows
+        rtt = report.rtt === undefined ? "-" : report.rtt + qsTr(" мс")
+        sendingRed = report.red ?? session.codec.red ?? false
+        outgoing = s ? qsTr("Ваш экран · %1 · %2p · %3 кадр/с · %4 кбит/с (цель %5)")
+            .arg(s.codec).arg(s.height).arg(s.fps).arg(s.kbps).arg(s.target)
+            + "\n" + qsTr("Кодирование %1 мс · Потери до моста %2")
+            .arg(s.encodeMs ?? "-").arg(s.loss === undefined ? "-" : s.loss.toFixed(1) + "%") : ""
     }
 
     Connections {
         target: root.session
-        enabled: panel.visible
-        function onStatistics(report) { root.updateStats(report, Date.now()) }
+        function onStatistics(report) {
+            if (root.session.joined && !root.session.reconnecting)
+                root.updateStats(report, Date.now())
+        }
+        function onMediaReset() { root.samples = ({}) }
     }
 
     PanelDialog {
@@ -89,7 +120,6 @@ ActionButton {
         width: Math.min(646, parent.width - 32)
         padding: 22
         onClosed: {
-            root.samples = ({})
             root.streams = []
             root.rtt = "-"
             root.outgoing = ""

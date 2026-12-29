@@ -10,6 +10,7 @@ Item {
     QtObject {
         id: stub
         signal update(string kind, string data)
+        function stats() {}
         function audio_devices() {
             update("audio", JSON.stringify({input: "", output: "", inputs: [], outputs: [], sounds: true, chatSounds: true}))
         }

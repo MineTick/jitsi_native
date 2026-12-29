@@ -21,6 +21,7 @@ AbstractButton {
     property bool paused: false
     property var session: null
     property string streamKey
+    property alias network: connection
     signal options()
     signal popOut()
     Behavior on muteProgress { Tween { ms: 150 } }
@@ -30,6 +31,7 @@ AbstractButton {
     padding: 0
     Accessible.name: caption.text + (moderator ? qsTr(", модератор") : "") + (hand ? qsTr(", рука поднята") : "")
                      + (muted ? qsTr(", микрофон выключен") : level > 0 ? qsTr(", говорит") : "")
+    Accessible.description: connection.visible ? connection.detail : ""
 
     background: Rectangle {
         color: root.down ? "#383838" : "#292929"
@@ -173,13 +175,21 @@ AbstractButton {
                     stale.stop()
             }
         }
+        NetworkLevel {
+            id: connection
+            objectName: "networkLevel"
+            anchors { right: parent.right; bottom: parent.bottom; margins: 10 }
+            visible: root.member && !root.screen && root.width >= 116 && root.height >= 86
+            local: root.local
+        }
         Rectangle {
             anchors {
                 left: parent.left
                 bottom: parent.bottom
                 margins: 10
             }
-            width: Math.min(parent.width - 20, caption.implicitWidth + 22 + 22 * root.muteProgress)
+            width: Math.min(parent.width - 20 - (connection.visible ? connection.width + 6 : 0),
+                            caption.implicitWidth + 22 + 22 * root.muteProgress)
             height: 30
             radius: 7
             color: "#bc080811"

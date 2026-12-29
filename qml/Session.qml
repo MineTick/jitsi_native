@@ -54,6 +54,7 @@ Item {
     signal incomingMessage()
     signal mark(string key, string sender, real px, real py, bool pin)
     signal statistics(var report)
+    signal mediaReset()
 
     function displayName(key, fallback) {
         return (key && aliases[key.split("/")[0]]) || fallback || ""
@@ -211,6 +212,7 @@ Item {
         nickname = name.trim() || qsTr("Гость")
         invitation = book.clean(link)
         tiles.append({key: "local", name: nickname, mic, camera, frame: "", screen: false,
+                      rtt: 0, rttTime: 0, loss: -1, jitter: -1, networkTime: 0,
                       moderator: false, hand: false, member: true, level: 0, lastVoice: 0,
                       gain: 100, solo: false, limit: -1, priority: false})
         backend.join(link.trim(), nickname, password, credentials || [], mic, camera)
@@ -330,8 +332,9 @@ Item {
                 // Fall through to hide stale frames until the roster returns
             case "media-reset":
                 root.codec = ({})
+                root.mediaReset()
                 for (let i = 0; i < root.tiles.count; ++i)
-                    root.tiles.set(i, {frame: "", level: 0, rttTime: 0})
+                    root.tiles.set(i, {frame: "", level: 0, rttTime: 0, networkTime: 0})
                 break
             case "rejoined": {
                 const current = new Set(JSON.parse(data))
@@ -428,6 +431,7 @@ Item {
             case "reaction": root.reaction(JSON.parse(data)); break
             case "end":
                 silence.stop()
+                root.mediaReset()
                 root.moderator = false
                 root.hand = false
                 root.invitation = ""

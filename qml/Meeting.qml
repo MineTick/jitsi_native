@@ -235,6 +235,7 @@ Item {
                     required property var model
                     readonly property bool expanded: root.pinned === model.key
                     readonly property bool shown: !root.pinned || expanded
+                    readonly property bool fresh: model.networkTime > 0 && duration.now - model.networkTime < 15000
                     // Keep the last slot while the removed tile fades
                     property rect slot
                     Binding on slot {
@@ -271,6 +272,9 @@ Item {
                         muted: member && !cell.model.mic
                         level: member && !muted ? cell.model.level : 0
                         local: cell.model.key === "local"
+                        network.rtt: cell.model.rttTime > 0 && duration.now - cell.model.rttTime < 15000 ? cell.model.rtt : -1
+                        network.loss: cell.fresh ? cell.model.loss : -1
+                        network.jitter: cell.fresh ? cell.model.jitter : -1
                         poppedOut: root.pipKey === cell.model.key
                         onOptions: root.manage(cell.model.key)
                         onPopOut: root.pipKey = poppedOut ? "" : cell.model.key

@@ -15,6 +15,8 @@ Item {
         property string sent
         property string reaction
         property int chimes
+        property int polls
+        function stats() { ++polls }
         signal update(string kind, string data)
         function chat_sound() { ++chimes }
         function chat(message) { sent = message }
@@ -34,6 +36,7 @@ Item {
 
         function init() {
             stub.chimes = 0
+            stub.polls = 0
             room.book.storage = StandardPaths.writableLocation(StandardPaths.TempLocation)
                 + "/jitsi-quality-" + Date.now() + ".ini"
             room.join("https://meet.example/demo", "Аня", "")
@@ -42,6 +45,69 @@ Item {
 
         function cleanup() {
             stub.update("end", "")
+        }
+
+        function test_networkLevels() {
+            const view = createTemporaryObject(meeting, root)
+            const guest = findChild(view, "tile-guest")
+            const local = findChild(view, "tile-local")
+            const tools = findChild(view, "meetingTools")
+            verify(!!guest && !!local && !!tools)
+            const meter = findChild(guest, "networkLevel")
+            const own = findChild(local, "networkLevel")
+            verify(!!meter && !!own)
+            tryVerify(() => stub.polls > 0)
+            const stream = {key: "guest", ssrc: 12, packets: 900, lost: 100, bytes: 3900, jitter: 12}
+            const video = {key: "guest", ssrc: 13, packets: 0, bytes: 0, lost: 0, jitter: 5}
+            const report = {rtt: 61, streams: [stream, video]}
+            stub.update("stats", JSON.stringify(report))
+            compare(own.level, 4)
+            compare(meter.level, 0)
+            const now = Date.now()
+            stream.packets += 100
+            tools.updateStats(report, now + 1000)
+            compare(meter.level, 4)
+            stream.packets += 90
+            stream.lost += 10
+            video.packets += 1000
+            tools.updateStats(report, now + 2000)
+            compare(meter.level, 1)
+            compare(meter.loss, 10)
+            stream.packets += 100
+            tools.updateStats(report, now + 3000)
+            tryCompare(meter, "strength", 4)
+            stub.update("peer-rtt", '["guest",460]')
+            compare(meter.level, 1)
+            compare(own.level, 4)
+            report.send = {loss: 2}
+            tools.updateStats(report, now + 3500)
+            compare(own.level, 3)
+            stub.update("media-reset", "")
+            compare(meter.level, 0)
+            compare(own.level, 0)
+            tools.updateStats(report, now + 4000)
+            compare(meter.level, 0)
+            stream.packets += 30
+            stream.jitter = 52
+            tools.updateStats(report, now + 5000)
+            compare(meter.level, 2)
+            room.tiles.setProperty(1, "networkTime", now - 17000)
+            compare(meter.level, 0)
+            room.videoTile("guest/v1", "Ева", true)
+            const screen = findChild(view, "tile-guest/v1")
+            verify(!!screen && !screen.network.visible)
+            room.participant({key: "another", name: "Иван", mic: true, camera: false})
+            stream.key = "another"
+            stream.packets += 100
+            tools.updateStats(report, now + 6000)
+            tryVerify(() => !!findChild(view, "tile-another"))
+            compare(findChild(view, "tile-another").network.level, 0)
+            const polls = stub.polls
+            tools.click()
+            wait(120)
+            compare(stub.polls, polls + 1)
+            stub.update("end", "")
+            compare(Object.keys(tools.samples).length, 0)
         }
 
         function test_shareHintOnlyDuringSetup() {
