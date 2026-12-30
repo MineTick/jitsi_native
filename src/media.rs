@@ -143,6 +143,7 @@ mod tests {
         for (echo_cancel, noise_suppression) in
             [(false, false), (false, true), (true, false), (true, true)]
         {
+            eprintln!("Microphone filters echo_cancel={echo_cancel} noise_suppression={noise_suppression}");
             let (tx, mut rx) = mpsc::unbounded_channel();
             let options = ffi::AudioOptions {
                 echo_cancel,

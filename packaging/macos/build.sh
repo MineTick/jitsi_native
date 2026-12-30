@@ -94,7 +94,7 @@ DYLD_LIBRARY_PATH="$bundle/lib" DYLD_FRAMEWORK_PATH="$contents/Frameworks" \
     GST_PLUGIN_SYSTEM_PATH_1_0="$bundle/lib/gstreamer-1.0" \
     GST_PLUGIN_SCANNER_1_0="$bundle/libexec/gstreamer-1.0/gst-plugin-scanner" \
     cargo test --locked --release --target "$target" media::tests::microphone_ -- \
-        --include-ignored --test-threads=1
+        --include-ignored --test-threads=1 --nocapture
 env -i HOME="$work/home" PATH=/usr/bin:/bin DYLD_PRINT_LIBRARIES=1 \
     "$bin" >"$work/startup.log" 2>&1 &
 pid=$!
