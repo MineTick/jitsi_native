@@ -2988,6 +2988,7 @@ void Media::test_echo(bool stereo, bool burst) {
           burst ? 60 : 10);
   if (!d->mix.echo)
     throw std::runtime_error("Echo cancellation unavailable");
+  d->mix.echo->trace = true;
   d->stereo = stereo;
   auto *sent = parse("appsrc name=sent is-live=true format=time caps=\"" +
                          std::string(raw(false, stereo)) +

@@ -21,6 +21,7 @@ class Echo {
   gint64 written = 0, cursor = -1, lastWrite = 0;
   float speakerMean = 0, micMean = 0;
   int frames = 0, delay = 0, candidate = -1, late = 0;
+  unsigned blocks = 0, skipped = 0, repeated = 0, missing = 0;
 
   static Signature signature(const gint16 *data, int channels, float &mean) {
     Signature result;
@@ -60,6 +61,8 @@ class Echo {
   }
 
 public:
+  bool trace = false;
+
   void record(GstBuffer *buffer) {
     Stereo block{};
     if (!GST_BUFFER_FLAG_IS_SET(buffer, GST_BUFFER_FLAG_GAP) &&
@@ -91,6 +94,8 @@ public:
     const auto key = signature(block.data(), channels, micMean);
     std::copy(key.begin(), key.end(), mic.begin() + frames * bins);
     ++frames;
+    const auto expected = cursor - delay;
+    const auto before = delay;
     {
       QMutexLocker guard(&lock);
       const bool live =
@@ -120,6 +125,14 @@ public:
         }
       }
       const auto position = cursor++ - delay;
+      if (trace) {
+        if (!live || position < 0)
+          ++missing;
+        else if (position > expected && expected >= 0)
+          skipped += position - expected;
+        else if (position < expected)
+          ++repeated;
+      }
       if (live && position >= 0 && position < written)
         block = samples[position % history];
       else
@@ -128,6 +141,15 @@ public:
     if (frames == window) {
       frames = 0;
       match();
+    }
+    if (trace) {
+      if (blocks % 100 == 99 || before != delay || discont)
+        g_print("AEC ref block=%u lag_ms=%d shift_ms=%d->%d skipped=%u "
+                "repeated=%u missing=%u%s\n",
+                blocks, candidate < 0 ? -1 : candidate * 10, before * 10,
+                delay * 10, skipped, repeated, missing,
+                discont ? " DISCONT" : "");
+      ++blocks;
     }
     if (channels == 1)
       for (int i = 0; i < 480; ++i)
