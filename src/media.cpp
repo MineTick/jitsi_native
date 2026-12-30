@@ -2973,6 +2973,118 @@ void Media::test_sources(bool network, uint32_t audio_ssrc,
 #endif
 }
 
+void Media::test_echo(bool stereo) {
+  d->stereo = stereo;
+  auto *sent = parse("appsrc name=sent is-live=true format=time caps=\"" +
+                         std::string(raw(false, stereo)) +
+                         "\" ! appsink name=result sync=false async=false",
+                     true);
+  gst_bin_add(GST_BIN(d->pipeline), sent);
+  d->input[0] = gst_bin_get_by_name(GST_BIN(sent), "sent");
+  g_autoptr(GstElement) result = gst_bin_get_by_name(GST_BIN(sent), "result");
+  auto join = [&](guint ssrc) {
+    auto *remote = parse("audiotestsrc is-live=true samplesperbuffer=480 "
+                         "wave=pink-noise volume=0.8 ! " +
+                             playbackSink,
+                         true);
+    gst_bin_add(GST_BIN(d->pipeline), remote);
+    playback(remote, d->events, ssrc, d->mix);
+    if (!gst_element_sync_state_with_parent(remote))
+      throw std::runtime_error("Could not start simulated participant");
+  };
+  d->mix.prepare(d->events, true);
+  g_autoptr(GstElement) monitor =
+      gst_bin_get_by_name(GST_BIN(d->mix.output), "monitor");
+  start(d->pipeline);
+  if (!stereo) {
+    join(123);
+    g_usleep(450000);
+  }
+  source(
+      0, true,
+      "appsrc name=mic is-live=true do-timestamp=true format=time "
+      "caps=audio/x-raw,format=F32LE,rate=48000,channels=2,layout=interleaved");
+  auto *mic = gst_bin_get_by_name(GST_BIN(d->devices[0]), "mic");
+  struct Room {
+    GstElement *mic;
+    bool stereo;
+    float delay[50000]{};
+    std::atomic<double> power{0};
+    double energy = 0;
+    unsigned count = 0;
+    ~Room() { gst_object_unref(mic); }
+  };
+  auto echo = [](GstElement *, GstBuffer *buf, GstPad *, Room *ctx) {
+    float block[960];
+    if (gst_buffer_extract(buf, 0, block, sizeof block) != sizeof block)
+      return;
+    const unsigned lag = (ctx->count < 300) == ctx->stereo ? 48216 : 2616;
+    if (ctx->count % 100 == 0)
+      ctx->energy = 0;
+    for (unsigned i = 0; i < 480; ++i) {
+      float local = ctx->count >= 600 ? 0.25 * std::sin(i * 2 * G_PI / 60) : 0;
+      const auto pos = ctx->count * 480 + i;
+      ctx->delay[pos % 50000] = 0.25f * (block[2 * i] + block[2 * i + 1]);
+      const auto heard = pos + 50000 - lag;
+      const float echo =
+          ctx->delay[heard % 50000] + 0.3f * ctx->delay[(heard - 713) % 50000];
+      ctx->energy += echo * echo;
+      block[2 * i] = block[2 * i + 1] = local + echo;
+    }
+    ++ctx->count;
+    if (ctx->count % 100 == 0 || ctx->count == 680)
+      ctx->power = ctx->energy / ((ctx->count == 680 ? 80 : 100) * 480);
+    auto *copy = gst_buffer_new_memdup(block, sizeof block);
+    GST_BUFFER_DURATION(copy) = GST_BUFFER_DURATION(buf);
+    gst_app_src_push_buffer(GST_APP_SRC(ctx->mic), copy);
+  };
+  auto *room = new Room{mic, stereo};
+  g_signal_connect_data(
+      monitor, "handoff", G_CALLBACK(+echo), room,
+      [](gpointer p, GClosure *) { delete static_cast<Room *>(p); },
+      GConnectFlags(0));
+  if (stereo)
+    join(123);
+  volume(456, 50);
+  join(456);
+  auto *second = d->mix.inputs.value(456).source;
+  if (d->mix.attach(456) != second || d->mix.inputs.size() != 2)
+    throw std::runtime_error("Duplicate playback input");
+  gint64 energy = 0;
+  for (int i = 0; i < 680; ++i) {
+    if (i == 300) {
+      volume(123, 0);
+      volume(456, 100);
+      update_audio({false, true});
+    }
+    g_autoptr(GstSample) sample =
+        gst_app_sink_try_pull_sample(GST_APP_SINK(result), GST_SECOND);
+    if (!sample)
+      throw std::runtime_error("No microphone signal");
+    gint16 block[960];
+    const unsigned n = stereo ? 960 : 480;
+    if (gst_buffer_extract(gst_sample_get_buffer(sample), 0, block, n * 2) !=
+        n * 2)
+      throw std::runtime_error("Wrong microphone block size");
+    if (i % 100 == 0)
+      energy = 0;
+    for (unsigned j = 0; j < n; ++j)
+      energy += block[j] * block[j];
+    if (i == 299 || i == 599 || i == 679) {
+      double rms = std::sqrt(double(energy) / ((i % 100 + 1) * n));
+      const double dry = std::sqrt(room->power.load()) * 0.8 * 32768;
+      g_print("mic %d channels, block %d: echo %.1f, output %.1f RMS\n",
+              stereo ? 2 : 1, i, dry, rms);
+      if (dry < 600)
+        throw std::runtime_error("Missing remote audio");
+      if (i < 600 && rms > dry / 4)
+        throw std::runtime_error("Echo still audible");
+      if (i > 600 && rms < 2000)
+        throw std::runtime_error("Local signal lost");
+    }
+  }
+}
+
 void Media::test_microphone() {
   // Deliver 10 ms chunks in bursts, as after a capture thread stall
   source(

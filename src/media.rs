@@ -76,6 +76,8 @@ pub mod ffi {
         #[allow(dead_code)]
         fn test_microphone(self: Pin<&mut Media>) -> Result<()>;
         #[allow(dead_code)]
+        fn test_echo(self: Pin<&mut Media>, stereo: bool) -> Result<()>;
+        #[allow(dead_code)]
         fn test_red(self: Pin<&mut Media>, network: bool) -> Result<()>;
         fn ice_server(self: Pin<&mut Media>, uri: &str, relay_only: bool) -> Result<()>;
         fn screen(
@@ -167,6 +169,22 @@ mod tests {
             .await??;
             // Keep both echo probes alive to catch name collisions
             calls.push(media);
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires webrtcdsp and webrtcechoprobe"]
+    fn microphone_echo() -> Result<()> {
+        ffi::init_gst();
+        for stereo in [false, true] {
+            let (tx, _) = mpsc::unbounded_channel();
+            let options = ffi::AudioOptions {
+                echo_cancel: true,
+                ..Default::default()
+            };
+            let mut media = ffi::new_media(Box::new(Events(tx)), options);
+            media.pin_mut().test_echo(stereo)?;
         }
         Ok(())
     }
