@@ -3030,7 +3030,7 @@ void Media::test_echo(bool stereo, bool burst) {
       return (frame < 300) == stereo ? 48216 : 2616;
     }
     float delay[50000]{};
-    std::atomic<double> power{0};
+    std::atomic<double> power[7]{};
     double energy = 0;
     unsigned count = 0;
     ~Room() { gst_object_unref(mic); }
@@ -3053,8 +3053,9 @@ void Media::test_echo(bool stereo, bool burst) {
       block[2 * i] = block[2 * i + 1] = local + echo;
     }
     ++ctx->count;
-    if (ctx->count % 100 == 0 || ctx->count == 680)
-      ctx->power = ctx->energy / ((ctx->count == 680 ? 80 : 100) * 480);
+    if (ctx->count <= 680 && (ctx->count % 100 == 0 || ctx->count == 680))
+      ctx->power[(ctx->count - 1) / 100] =
+          ctx->energy / ((ctx->count == 680 ? 80 : 100) * 480);
     auto *copy = gst_buffer_new_memdup(block, sizeof block);
     GST_BUFFER_DURATION(copy) = GST_BUFFER_DURATION(buf);
     gst_app_src_push_buffer(GST_APP_SRC(ctx->mic), copy);
@@ -3101,27 +3102,50 @@ void Media::test_echo(bool stereo, bool burst) {
     g_autoptr(GstSample) sample =
         gst_app_sink_try_pull_sample(GST_APP_SINK(result), GST_SECOND);
     if (!sample)
-      throw std::runtime_error("No microphone signal");
+      throw std::runtime_error("No microphone signal at block " +
+                               std::to_string(i));
     gint16 block[960];
     const unsigned n = stereo ? 960 : 480;
-    if (gst_buffer_extract(gst_sample_get_buffer(sample), 0, block, n * 2) !=
-        n * 2)
-      throw std::runtime_error("Wrong microphone block size");
+    auto *buffer = gst_sample_get_buffer(sample);
+    const auto size = gst_buffer_get_size(buffer);
+    if (size != n * 2 || gst_buffer_extract(buffer, 0, block, size) != size)
+      throw std::runtime_error("Invalid microphone block " + std::to_string(i) +
+                               ", bytes=" + std::to_string(size) +
+                               " expected=" + std::to_string(n * 2));
     if (i % 100 == 0)
       energy = 0;
     for (unsigned j = 0; j < n; ++j)
       energy += block[j] * block[j];
-    if (i == 299 || i == 599 || i == 679) {
-      double rms = std::sqrt(double(energy) / ((i % 100 + 1) * n));
-      const double dry = std::sqrt(room->power.load()) * 0.8 * 32768;
-      g_print("mic %d channels, block %d: echo %.1f, output %.1f RMS\n",
-              stereo ? 2 : 1, i, dry, rms);
+    if (i % 100 == 99 || i == 679) {
+      const double rms = std::sqrt(double(energy) / ((i % 100 + 1) * n));
+      const double dry = std::sqrt(room->power[i / 100].load()) * 0.8 * 32768;
+      if (i != 299 && i != 599 && i != 679) {
+        g_print(
+            "AEC adapting block=%d delay=%.1f ms echo=%.1f output=%.1f RMS\n",
+            i, room->lag(i) / 48.0, dry, rms);
+        continue;
+      }
       if (dry < 600)
-        throw std::runtime_error("Missing remote audio");
-      if (i < 600 && rms > dry / 4)
+        throw std::runtime_error(
+            "Missing remote audio at block " + std::to_string(i) +
+            ", echo=" + std::to_string(dry) + " RMS minimum=600 RMS");
+      if (i == 679) {
+        g_print("AEC local-tone block=%d echo=%.1f output=%.1f RMS "
+                "minimum=2000 RMS\n",
+                i, dry, rms);
+        if (rms < 2000)
+          throw std::runtime_error("Local signal lost");
+        continue;
+      }
+      constexpr double ratio = 4;
+      g_print("AEC %s block=%d delay=%.1f ms echo=%.1f output=%.1f RMS "
+              "limit=%.1f RMS attenuation=%.2f dB required=%.2f dB\n",
+              i == 299 ? "initial" : "after-restart", i, room->lag(i) / 48.0,
+              dry, rms, dry / ratio,
+              rms ? 20 * std::log10(dry / rms) : INFINITY,
+              20 * std::log10(ratio));
+      if (rms > dry / ratio)
         throw std::runtime_error("Echo still audible");
-      if (i > 600 && rms < 2000)
-        throw std::runtime_error("Local signal lost");
     }
   }
 }
