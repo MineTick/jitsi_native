@@ -53,6 +53,7 @@ struct Context {
   guint id;
   GstElement *source = nullptr;
   guint ssrc = 0;
+  QMutex *playbackLock = nullptr;
   guint64 energy = 0;
   gsize count = 0;
   GstClockTime captureStart = GST_CLOCK_TIME_NONE;
@@ -263,7 +264,11 @@ GstFlowReturn sample(GstAppSink *sink, Context *ctx) {
                             nullptr);
       gst_app_src_set_caps(GST_APP_SRC(ctx->source), caps);
     }
-    gst_app_src_push_buffer(GST_APP_SRC(ctx->source), copy);
+    {
+      // The first buffer after an output restart needs the new base time
+      QMutexLocker lock(ctx->playbackLock);
+      gst_app_src_push_buffer(GST_APP_SRC(ctx->source), copy);
+    }
     if (ctx->id == 1 || ctx->id == 2) {
       // Share the encoder's I420 buffer until a visible preview needs RGB
       {
@@ -458,7 +463,8 @@ void playback(GstElement *branch, EventsPtr events, guint ssrc, Mix &mix,
     connect(sink, "handoff", G_CALLBACK(+notify), new Context{events, 4});
   }
   samples(branch, "speaker",
-          new Context{events, 4, GST_ELEMENT(gst_object_ref(src)), ssrc});
+          new Context{events, 4, GST_ELEMENT(gst_object_ref(src)), ssrc,
+                      &mix.lock});
   gst_element_set_state(output, GST_STATE_PLAYING);
 }
 
