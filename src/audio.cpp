@@ -172,20 +172,37 @@ void play_sound(rust::Slice<const uint8_t> wav, bool chat) {
                                  "wavparse ! audioconvert ! audioresample ! ") +
                      audioSink;
   g_autoptr(GstElement) pipeline = gst_parse_launch(sound.c_str(), &error);
-  if (error || !pipeline)
+  if (error || !pipeline) {
+    g_warning("Уведомление: %s",
+              error ? error->message : "не удалось создать проигрыватель");
     return;
+  }
   watch_audio(pipeline);
   g_autoptr(GstElement) source =
       gst_bin_get_by_name(GST_BIN(pipeline), "chime");
-  if (gst_element_set_state(pipeline, GST_STATE_PLAYING) !=
-      GST_STATE_CHANGE_FAILURE) {
+  g_autoptr(GstBus) bus = gst_element_get_bus(pipeline);
+  const bool started = gst_element_set_state(pipeline, GST_STATE_PLAYING) !=
+                       GST_STATE_CHANGE_FAILURE;
+  auto flow = GST_FLOW_ERROR;
+  if (started) {
     auto *buffer = gst_buffer_new_memdup(wav.data(), wav.size());
-    gst_app_src_push_buffer(GST_APP_SRC(source), buffer);
-    gst_app_src_end_of_stream(GST_APP_SRC(source));
-    g_autoptr(GstBus) bus = gst_element_get_bus(pipeline);
-    g_autoptr(GstMessage) result = gst_bus_timed_pop_filtered(
-        bus, 2 * GST_SECOND,
-        GstMessageType(GST_MESSAGE_ERROR | GST_MESSAGE_EOS));
+    flow = gst_app_src_push_buffer(GST_APP_SRC(source), buffer);
+    if (flow == GST_FLOW_OK)
+      flow = gst_app_src_end_of_stream(GST_APP_SRC(source));
   }
+  g_autoptr(GstMessage) result = gst_bus_timed_pop_filtered(
+      bus, flow == GST_FLOW_OK ? 2 * GST_SECOND : 0,
+      GstMessageType(GST_MESSAGE_ERROR | GST_MESSAGE_EOS));
   gst_element_set_state(pipeline, GST_STATE_NULL);
+  if (result && GST_MESSAGE_TYPE(result) == GST_MESSAGE_ERROR) {
+    gst_message_parse_error(result, &error, nullptr);
+    g_warning("Уведомление: %s", error->message);
+  } else if (!started) {
+    g_warning("Уведомление: не удалось запустить вывод звука");
+  } else if (flow != GST_FLOW_OK) {
+    g_warning("Уведомление: ошибка передачи звука (%s)",
+              gst_flow_get_name(flow));
+  } else if (!result) {
+    g_warning("Уведомление: истекло время ожидания вывода звука");
+  }
 }
