@@ -3026,6 +3026,9 @@ void Media::test_echo(bool stereo, bool burst) {
   struct Room {
     GstElement *mic;
     bool stereo;
+    unsigned lag(unsigned frame) const {
+      return (frame < 300) == stereo ? 48216 : 2616;
+    }
     float delay[50000]{};
     std::atomic<double> power{0};
     double energy = 0;
@@ -3036,7 +3039,7 @@ void Media::test_echo(bool stereo, bool burst) {
     float block[960];
     if (gst_buffer_extract(buf, 0, block, sizeof block) != sizeof block)
       return;
-    const unsigned lag = (ctx->count < 300) == ctx->stereo ? 48216 : 2616;
+    const unsigned lag = ctx->lag(ctx->count);
     if (ctx->count % 100 == 0)
       ctx->energy = 0;
     for (unsigned i = 0; i < 480; ++i) {
@@ -3071,9 +3074,29 @@ void Media::test_echo(bool stereo, bool burst) {
   gint64 energy = 0;
   for (int i = 0; i < 680; ++i) {
     if (i == 300) {
+      g_print("AEC restarting output at block=%d, delay=%.1f->%.1f ms\n", i,
+              room->lag(i - 1) / 48.0, room->lag(i) / 48.0);
       volume(123, 0);
       volume(456, 100);
+      g_autoptr(GstPad) pad = gst_element_get_static_pad(second, "src");
+      gst_pad_add_probe(
+          pad, GST_PAD_PROBE_TYPE_BUFFER,
+          [](GstPad *, GstPadProbeInfo *info, gpointer data) {
+            const auto *buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+            if (!GST_BUFFER_FLAG_IS_SET(buffer, GST_BUFFER_FLAG_DISCONT))
+              return GST_PAD_PROBE_OK;
+            const auto now =
+                gst_element_get_current_running_time(GST_ELEMENT(data));
+            g_print("AEC first playback after restart pts=%.1f ms running=%.1f "
+                    "ms\n",
+                    GST_BUFFER_PTS(buffer) / 1e6, now / 1e6);
+            return GST_PAD_PROBE_REMOVE;
+          },
+          second, nullptr);
+      const auto started = g_get_monotonic_time();
       update_audio({false, true});
+      g_print("AEC update_audio took %.1f ms\n",
+              (g_get_monotonic_time() - started) / 1000.0);
     }
     g_autoptr(GstSample) sample =
         gst_app_sink_try_pull_sample(GST_APP_SINK(result), GST_SECOND);
