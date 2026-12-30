@@ -27,7 +27,7 @@ Item {
         function test_version() {
             const previous = Qt.application.version
             try {
-                Qt.application.version = "0.1.0+123.4"
+                Qt.application.version = "0.1.0-dev.123"
                 const view = createTemporaryObject(lobby, root, {width: 600, height: 441})
                 verify(!!view, "Component exists")
                 const version = findChild(view, "appVersion")
@@ -35,7 +35,7 @@ Item {
                 const actions = findChild(view, "joinActions")
                 verify(!!actions, "Object exists")
                 tryCompare(view, "entrance", 1)
-                compare(version.text, "v0.1.0+123.4")
+                compare(version.text, "v0.1.0-dev.123")
                 verify(version.mapToItem(actions, version.width, 0).x < 0)
             } finally {
                 Qt.application.version = previous

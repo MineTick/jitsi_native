@@ -52,12 +52,17 @@ fn pip_support() -> Option<Vec<PathBuf>> {
 
 fn main() {
     let mut version = env!("CARGO_PKG_VERSION").to_owned();
-    if let (Some(run), Some(attempt)) = (
-        option_env!("GITHUB_RUN_NUMBER"),
-        option_env!("GITHUB_RUN_ATTEMPT"),
-    ) {
-        version.push_str(&format!("+{run}.{attempt}"));
+    if let Some(run) = option_env!("GITHUB_RUN_NUMBER") {
+        let run = run.parse::<u64>().expect("Invalid GITHUB_RUN_NUMBER");
+        let end = version.find('+').unwrap_or(version.len());
+        let separator = if version[..end].contains('-') {
+            '.'
+        } else {
+            '-'
+        };
+        version.insert_str(end, &format!("{separator}dev.{run}"));
     }
+    println!("cargo:rustc-env=JITSI_VERSION={version}");
     println!("cargo:rerun-if-changed=src/native.h");
     println!("cargo:rerun-if-changed=src/audio.h");
     println!("cargo:rerun-if-changed=src/echo.h");
