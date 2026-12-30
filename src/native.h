@@ -36,7 +36,7 @@ public:
   void test_sources(bool network, uint32_t audio_ssrc, uint32_t desktop_ssrc,
                     uint32_t screen_fps);
   void test_microphone();
-  void test_echo(bool stereo);
+  void test_echo(bool stereo, bool burst);
   void test_red(bool network);
   void screen(int32_t fd, uint32_t node, uint64_t serial, bool enabled);
   void ice_server(rust::Str uri, bool relay_only);

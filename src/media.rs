@@ -76,7 +76,7 @@ pub mod ffi {
         #[allow(dead_code)]
         fn test_microphone(self: Pin<&mut Media>) -> Result<()>;
         #[allow(dead_code)]
-        fn test_echo(self: Pin<&mut Media>, stereo: bool) -> Result<()>;
+        fn test_echo(self: Pin<&mut Media>, stereo: bool, burst: bool) -> Result<()>;
         #[allow(dead_code)]
         fn test_red(self: Pin<&mut Media>, network: bool) -> Result<()>;
         fn ice_server(self: Pin<&mut Media>, uri: &str, relay_only: bool) -> Result<()>;
@@ -177,15 +177,27 @@ mod tests {
     #[ignore = "requires webrtcdsp and webrtcechoprobe"]
     fn microphone_echo() -> Result<()> {
         ffi::init_gst();
-        for stereo in [false, true] {
-            let (tx, _) = mpsc::unbounded_channel();
+        let mut failures = Vec::new();
+        for (stereo, burst) in [(false, false), (true, false), (false, true), (true, true)] {
+            let (tx, mut rx) = mpsc::unbounded_channel();
             let options = ffi::AudioOptions {
                 echo_cancel: true,
                 ..Default::default()
             };
             let mut media = ffi::new_media(Box::new(Events(tx)), options);
-            media.pin_mut().test_echo(stereo)?;
+            let result = media.pin_mut().test_echo(stereo, burst);
+            while let Ok(event) = rx.try_recv() {
+                if matches!(event.kind.as_str(), "error" | "device" | "audio-warning") {
+                    eprintln!("AEC {} id={} {}", event.kind, event.id, event.value);
+                }
+            }
+            if let Err(error) = result {
+                let message = format!("stereo={stereo} burst={burst} {error}");
+                eprintln!("AEC failed {message}");
+                failures.push(message);
+            }
         }
+        anyhow::ensure!(failures.is_empty(), "{}", failures.join("\n"));
         Ok(())
     }
 

@@ -2979,7 +2979,15 @@ void Media::test_sources(bool network, uint32_t audio_ssrc,
 #endif
 }
 
-void Media::test_echo(bool stereo) {
+void Media::test_echo(bool stereo, bool burst) {
+  g_autoptr(GstPlugin) plugin =
+      gst_registry_find_plugin(gst_registry_get(), "webrtcdsp");
+  g_autofree char *version = gst_version_string();
+  g_print("AEC %s webrtcdsp=%s channels=%d capture=%d ms\n", version,
+          plugin ? gst_plugin_get_version(plugin) : "missing", stereo ? 2 : 1,
+          burst ? 60 : 10);
+  if (!d->mix.echo)
+    throw std::runtime_error("Echo cancellation unavailable");
   d->stereo = stereo;
   auto *sent = parse("appsrc name=sent is-live=true format=time caps=\"" +
                          std::string(raw(false, stereo)) +
@@ -3006,10 +3014,13 @@ void Media::test_echo(bool stereo) {
     join(123);
     g_usleep(450000);
   }
-  source(
-      0, true,
+  // Capture drivers can deliver several microphone frames at once
+  std::string capture =
       "appsrc name=mic is-live=true do-timestamp=true format=time "
-      "caps=audio/x-raw,format=F32LE,rate=48000,channels=2,layout=interleaved");
+      "caps=audio/x-raw,format=F32LE,rate=48000,channels=2,layout=interleaved";
+  if (burst)
+    capture += " ! audiobuffersplit output-buffer-duration=6/100";
+  source(0, true, capture);
   auto *mic = gst_bin_get_by_name(GST_BIN(d->devices[0]), "mic");
   struct Room {
     GstElement *mic;
