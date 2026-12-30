@@ -33,16 +33,17 @@ QHash<quint32, QImage> frames;
 QHash<quint32, std::shared_ptr<GstSample>> previews;
 using EventsPtr = std::shared_ptr<rust::Box<Events>>;
 struct Mix {
+  struct Input {
+    GstElement *source;
+    GstPad *gain;
+  };
   QMutex lock;
   QHash<guint, double> levels;
-  QHash<guint, std::shared_ptr<GstElement>> gains;
+  QHash<guint, Input> inputs;
+  GstElement *output = nullptr;
 
-  void attach(guint ssrc, GstElement *output) {
-    QMutexLocker guard(&lock);
-    auto *gain = gst_bin_get_by_name(GST_BIN(output), "gain");
-    g_object_set(gain, "volume", levels.value(ssrc, 1.0), nullptr);
-    gains[ssrc].reset(gain, gst_object_unref);
-  }
+  void prepare(EventsPtr events, bool test);
+  GstElement *attach(guint ssrc);
 };
 
 struct Context {
@@ -335,31 +336,58 @@ void filterOpusGaps(GstElement *branch) {
       nullptr, nullptr);
 }
 
-void playback(GstElement *branch, EventsPtr events, guint ssrc, Mix &mix,
-              bool test = false) {
+void Mix::prepare(EventsPtr events, bool test) {
+  if (output)
+    return;
+  output =
+      parse("audiomixer name=mixer force-live=true start-time-selection=first "
+            "ignore-inactive-pads=true latency=80000000 "
+            "output-buffer-duration=10000000 "
+            "alignment-threshold=80000000 ! "
+            "audio/x-raw,format=F32LE,channels=2,rate=48000 ! "
+            "audioconvert dithering=none ! audioresample quality=10 ! " +
+                (test ? "audio/x-raw,format=F32LE ! fakesink name=monitor "
+                        "sync=true signal-handoffs=true"
+                      : std::string(audioSink)),
+            false);
+  watch(output, events, 4);
+}
+
+GstElement *Mix::attach(guint ssrc) {
+  if (ssrc && inputs.contains(ssrc))
+    return inputs.value(ssrc).source;
   // Bound queued speech by PCM size (320 ms at 48 kHz, stereo S16), since
   // buffers in a late burst share arrival times. This is not a prefill.
-  auto *output = parse(
-      "appsrc name=pcm is-live=true do-timestamp=true format=time caps=\"" +
-          pcm +
-          "\" max-bytes=61440 leaky-type=downstream ! "
-          "audiomixer force-live=true latency=80000000 "
-          "alignment-threshold=80000000 ! "
-          "audio/x-raw,format=F32LE,channels=2,rate=48000 ! "
-          "volume name=gain ! audioresample quality=10 ! audioconvert "
-          "dithering=none ! " +
-          (test ? "fakesink name=monitor sync=true signal-handoffs=true"
-                : audioSink),
-      false);
-  g_object_set_data_full(G_OBJECT(branch), "playback", output,
-                         [](gpointer data) {
-                           auto *pipeline = GST_ELEMENT(data);
-                           gst_element_set_state(pipeline, GST_STATE_NULL);
-                           gst_object_unref(pipeline);
-                         });
-  watch(output, events, 4);
-  mix.attach(ssrc, output);
-  auto *src = gst_bin_get_by_name(GST_BIN(output), "pcm");
+  auto *src =
+      parse("appsrc is-live=true do-timestamp=true format=time caps=\"" + pcm +
+                "\" max-bytes=61440 leaky-type=downstream",
+            false);
+  g_autoptr(GstElement) mixer = gst_bin_get_by_name(GST_BIN(output), "mixer");
+  if (!gst_bin_add(GST_BIN(output), src)) {
+    gst_object_unref(src);
+    throw std::runtime_error("Не удалось добавить звук участника");
+  }
+  g_autoptr(GstPad) pad = gst_element_get_static_pad(src, "src");
+  g_autoptr(GstPad) gain = gst_element_request_pad_simple(mixer, "sink_%u");
+  if (!gain || gst_pad_link(pad, gain) != GST_PAD_LINK_OK ||
+      !gst_element_sync_state_with_parent(src)) {
+    if (gain)
+      gst_element_release_request_pad(mixer, gain);
+    gst_element_set_state(src, GST_STATE_NULL);
+    gst_bin_remove(GST_BIN(output), src);
+    throw std::runtime_error("Не удалось подключить звук участника");
+  }
+  g_object_set(gain, "volume", levels.value(ssrc, 1.0), nullptr);
+  inputs.insert(ssrc, {src, gain});
+  return src;
+}
+
+void playback(GstElement *branch, EventsPtr events, guint ssrc, Mix &mix,
+              bool test = false) {
+  QMutexLocker guard(&mix.lock);
+  mix.prepare(events, test);
+  auto *src = mix.attach(ssrc);
+  auto *output = mix.output;
   if (test) {
     // Hold decoded speech, then deliver the queued frames in a burst
     g_autoptr(GstElement) speaker =
@@ -410,7 +438,8 @@ void playback(GstElement *branch, EventsPtr events, guint ssrc, Mix &mix,
     };
     connect(sink, "handoff", G_CALLBACK(+notify), new Context{events, 4});
   }
-  samples(branch, "speaker", new Context{events, 4, src, ssrc});
+  samples(branch, "speaker",
+          new Context{events, 4, GST_ELEMENT(gst_object_ref(src)), ssrc});
   gst_element_set_state(output, GST_STATE_PLAYING);
 }
 
@@ -1353,6 +1382,7 @@ struct MediaData {
     for (auto *&dev : devices)
       stop(dev);
     stop(pipeline);
+    stop(mix.output);
     for (auto *&src : input)
       gst_clear_object(&src);
     QMutexLocker lock(&framesLock);
@@ -1538,8 +1568,8 @@ void Media::volume(uint32_t ssrc, uint32_t percent) {
   QMutexLocker guard(&d->mix.lock);
   const double level = std::min(percent, 200u) / 100.0;
   d->mix.levels[ssrc] = level;
-  if (auto gain = d->mix.gains.value(ssrc))
-    g_object_set(gain.get(), "volume", level, nullptr);
+  if (auto gain = d->mix.inputs.value(ssrc).gain)
+    g_object_set(gain, "volume", level, nullptr);
 }
 
 void Media::track(bool video, uint8_t pt, uint32_t ssrc, uint32_t opus_bitrate,
@@ -1920,21 +1950,16 @@ void Media::update_audio(AudioChange change) {
   if (change.input)
     switch_audio(d->devices[0], true);
   if (change.output) {
-    g_autoptr(GstIterator) it = gst_bin_iterate_elements(GST_BIN(d->pipeline));
-    auto restart = [](const GValue *value, gpointer) {
-      auto *output = static_cast<GstElement *>(
-          g_object_get_data(G_OBJECT(g_value_get_object(value)), "playback"));
-      if (output) {
+    QMutexLocker guard(&d->mix.lock);
+    auto *output = d->mix.output;
+    if (!output || d->mix.inputs.isEmpty())
+      return;
 #ifdef Q_OS_MACOS
-        switch_audio(output, false);
+    switch_audio(output, false);
 #else
-        gst_element_set_state(output, GST_STATE_NULL);
-        gst_element_set_state(output, GST_STATE_PLAYING);
+    gst_element_set_state(output, GST_STATE_NULL);
+    gst_element_set_state(output, GST_STATE_PLAYING);
 #endif
-      }
-    };
-    while (gst_iterator_foreach(it, restart, nullptr) == GST_ITERATOR_RESYNC)
-      gst_iterator_resync(it);
   }
 }
 
