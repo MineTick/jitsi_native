@@ -254,17 +254,21 @@ Item {
             view.chatOpen = true
             receive("d", false, false)
             compare(view.unread, 0)
-            compare(stub.chimes, 1)
+            compare(stub.chimes, 2)
             view.chatDetached = true
             const window = findChild(view, "chatWindow")
             tryCompare(window, "active", true)
             receive("e", false, false)
-            compare(stub.chimes, 1)
+            compare(view.unread, 0)
+            compare(stub.chimes, 3)
             window.showMinimized()
             tryCompare(window, "visibility", Window.Minimized)
             receive("f", false, false)
-            compare(stub.chimes, 2)
+            compare(stub.chimes, 4)
             compare(view.unread, 1)
+            receive("g", false, false)
+            compare(stub.chimes, 5)
+            compare(view.unread, 2)
         }
 
         function test_reconnectKeepsMeeting() {

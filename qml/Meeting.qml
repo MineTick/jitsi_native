@@ -107,10 +107,10 @@ Item {
             }
         }
         function onIncomingMessage() {
+            root.session.backend.chat_sound()
             if (root.chatOpen || (root.chatDetached && chatWindow.active && chatWindow.visibility !== Window.Minimized))
                 return
             ++root.unread
-            root.session.backend.chat_sound()
         }
     }
 
