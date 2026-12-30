@@ -78,7 +78,8 @@ for permission in Microphone Camera; do
     grep -F "_QDarwin${permission}PermissionRequest" "$work/symbols"
 done
 mkdir "$work/home"
-for element in webrtcbin nicesrc dtlssrtpenc opusenc vp8enc osxaudiosrc osxaudiosink avfvideosrc; do
+for element in webrtcbin nicesrc dtlssrtpenc opusenc vp8enc osxaudiosrc osxaudiosink avfvideosrc \
+    audiomixer audiobuffersplit webrtcdsp webrtcechoprobe; do
     if ! env -i HOME="$work/home" PATH=/usr/bin:/bin GST_REGISTRY="$work/plugins.bin" \
         GST_PLUGIN_SYSTEM_PATH="$bundle/lib/gstreamer-1.0" \
         GST_PLUGIN_SCANNER="$bundle/libexec/gstreamer-1.0/gst-plugin-scanner" \
@@ -87,6 +88,13 @@ for element in webrtcbin nicesrc dtlssrtpenc opusenc vp8enc osxaudiosrc osxaudio
         exit 1
     fi
 done
+echo "[$(date -u +%T)] Testing echo cancellation with bundled plugins"
+DYLD_LIBRARY_PATH="$bundle/lib" DYLD_FRAMEWORK_PATH="$contents/Frameworks" \
+    GST_REGISTRY_1_0="$work/test-plugins.bin" GST_PLUGIN_PATH_1_0="" \
+    GST_PLUGIN_SYSTEM_PATH_1_0="$bundle/lib/gstreamer-1.0" \
+    GST_PLUGIN_SCANNER_1_0="$bundle/libexec/gstreamer-1.0/gst-plugin-scanner" \
+    cargo test --locked --release --target "$target" media::tests::microphone_ -- \
+        --include-ignored --test-threads=1
 env -i HOME="$work/home" PATH=/usr/bin:/bin DYLD_PRINT_LIBRARIES=1 \
     "$bin" >"$work/startup.log" 2>&1 &
 pid=$!
