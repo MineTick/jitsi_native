@@ -2,6 +2,7 @@
 #include "media_socket.h"
 #endif
 #include "jitsi-native/src/audio.h"
+#include "jitsi-native/src/echo.h"
 #include "jitsi-native/src/media.cxx.h"
 #include "jitsi-native/src/native.h"
 #include <QHash>
@@ -41,6 +42,7 @@ struct Mix {
   QHash<guint, double> levels;
   QHash<guint, Input> inputs;
   GstElement *output = nullptr;
+  std::unique_ptr<Echo> echo;
 
   void prepare(EventsPtr events, bool test);
   GstElement *attach(guint ssrc);
@@ -339,17 +341,34 @@ void filterOpusGaps(GstElement *branch) {
 void Mix::prepare(EventsPtr events, bool test) {
   if (output)
     return;
+  std::string reference;
+  if (echo)
+    reference = "audioconvert dithering=none ! capsfilter name=render caps=\"" +
+                pcm + "\" ! ";
   output =
       parse("audiomixer name=mixer force-live=true start-time-selection=first "
             "ignore-inactive-pads=true latency=80000000 "
             "output-buffer-duration=10000000 "
             "alignment-threshold=80000000 ! "
-            "audio/x-raw,format=F32LE,channels=2,rate=48000 ! "
-            "audioconvert dithering=none ! audioresample quality=10 ! " +
+            "audio/x-raw,format=F32LE,channels=2,rate=48000 ! " +
+                reference +
+                "audioconvert dithering=none ! audioresample quality=10 ! " +
                 (test ? "audio/x-raw,format=F32LE ! fakesink name=monitor "
                         "sync=true signal-handoffs=true"
-                      : std::string(audioSink)),
+                      : audioSink),
             false);
+  if (echo) {
+    g_autoptr(GstElement) render =
+        gst_bin_get_by_name(GST_BIN(output), "render");
+    g_autoptr(GstPad) pad = gst_element_get_static_pad(render, "src");
+    gst_pad_add_probe(
+        pad, GST_PAD_PROBE_TYPE_BUFFER,
+        [](GstPad *, GstPadProbeInfo *info, gpointer data) {
+          static_cast<Echo *>(data)->record(GST_PAD_PROBE_INFO_BUFFER(info));
+          return GST_PAD_PROBE_OK;
+        },
+        echo.get(), nullptr);
+  }
   watch(output, events, 4);
 }
 

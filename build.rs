@@ -60,6 +60,7 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=src/native.h");
     println!("cargo:rerun-if-changed=src/audio.h");
+    println!("cargo:rerun-if-changed=src/echo.h");
     println!("cargo:rerun-if-changed=src/media_socket.h");
     let mut builder = cxx_qt_build::CxxQtBuilder::new()
         .crate_include_root(None)
