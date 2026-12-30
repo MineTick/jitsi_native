@@ -20,18 +20,20 @@ TestCase {
         property int bitrate: 96000
         property bool stereo: false
         property bool red: false
+        property bool echoCancel: false
+        property bool noiseSuppression: false
         property string failure
         signal update(string kind, string data)
 
         function audio_devices() {
             update("audio", JSON.stringify({
                 input: mic, output: speaker, sounds, chatSounds,
-                bitrate, stereo, red,
+                bitrate, stereo, red, echoCancel, noiseSuppression,
                 inputs: [{id: "usb-mic", name: "USB"}],
                 outputs: [{id: "usb", name: "USB"}, {id: "bt", name: "Bluetooth"}]
             }))
         }
-        function save_audio(devices, enabled, messages, rate, dual, redundant) {
+        function save_audio(devices, enabled, messages, rate, features) {
             if (failure)
                 return failure
             ++saves
@@ -40,8 +42,10 @@ TestCase {
             sounds = enabled
             chatSounds = messages
             bitrate = rate
-            stereo = dual
-            red = redundant
+            stereo = features.includes("stereo")
+            red = features.includes("red")
+            echoCancel = features.includes("echoCancel")
+            noiseSuppression = features.includes("noiseSuppression")
             return ""
         }
     }
@@ -80,6 +84,40 @@ TestCase {
         verify(findChild(next, "stereo").checked)
         verify(findChild(next, "opusRed").checked)
         compare(findChild(next, "bitrate").currentValue, 192000)
+    }
+
+    function test_microphoneFilters() {
+        const dialog = createTemporaryObject(panel, root)
+        verify(!!dialog, "Component exists")
+        dialog.sending = true
+        const echo = findChild(dialog, "echoCancel")
+        const noise = findChild(dialog, "noiseSuppression")
+        const save = findChild(dialog, "saveAudio")
+        verify(!!echo, "Object exists")
+        verify(!!noise, "Object exists")
+        verify(!!save, "Object exists")
+        compare(echo.checked, false)
+        compare(noise.checked, false)
+        echo.click()
+        dialog.refresh()
+        save.click()
+        compare(stub.echoCancel, true)
+        compare(stub.noiseSuppression, false)
+        const next = createTemporaryObject(panel, root)
+        verify(!!next, "Component exists")
+        next.sending = true
+        const restored = findChild(next, "echoCancel")
+        const other = findChild(next, "noiseSuppression")
+        const apply = findChild(next, "saveAudio")
+        verify(!!restored, "Object exists")
+        verify(!!other, "Object exists")
+        verify(!!apply, "Object exists")
+        compare(restored.checked, true)
+        restored.click()
+        other.click()
+        apply.click()
+        compare(stub.echoCancel, false)
+        compare(stub.noiseSuppression, true)
     }
 
     function test_failedSave() {

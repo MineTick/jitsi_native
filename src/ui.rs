@@ -55,8 +55,7 @@ pub mod ffi {
             sounds: bool,
             chat_sounds: bool,
             bitrate: u32,
-            stereo: bool,
-            red: bool,
+            features: &QStringList,
         ) -> QString;
         #[qinvokable]
         fn chat(self: &Conference, text: &QString);
@@ -309,17 +308,18 @@ impl ffi::Conference {
         sounds: bool,
         chat_sounds: bool,
         bitrate: u32,
-        stereo: bool,
-        red: bool,
+        features: &QStringList,
     ) -> QString {
         let Some((input, output)) = devices.get(0).zip(devices.get(1)) else {
             return QString::from("Не удалось определить устройства звука");
         };
+        let enabled = |name: &str| features.iter().any(|key| key == &QString::from(name));
         let options = crate::media::ffi::AudioOptions {
             bitrate,
-            stereo,
-            red,
-            ..Default::default()
+            stereo: enabled("stereo"),
+            red: enabled("red"),
+            echo_cancel: enabled("echoCancel"),
+            noise_suppression: enabled("noiseSuppression"),
         };
         match crate::media::ffi::save_audio_devices(
             &input.to_string(),

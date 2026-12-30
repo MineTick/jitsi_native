@@ -60,7 +60,9 @@ AudioOptions audio_options() {
   auto prefs = settings();
   return {prefs.value("bitrate", 96000).toUInt(),
           prefs.value("stereo", false).toBool(),
-          prefs.value("red", false).toBool()};
+          prefs.value("red", false).toBool(),
+          prefs.value("echoCancel", false).toBool(),
+          prefs.value("noiseSuppression", false).toBool()};
 }
 
 rust::String audio_devices() {
@@ -74,6 +76,8 @@ rust::String audio_devices() {
   list["bitrate"] = int(options.bitrate);
   list["stereo"] = options.stereo;
   list["red"] = options.red;
+  list["echoCancel"] = options.echo_cancel;
+  list["noiseSuppression"] = options.noise_suppression;
   auto json = QJsonDocument(list).toJson(QJsonDocument::Compact);
   return rust::String(json.constData(), json.size());
 }
@@ -94,6 +98,8 @@ AudioChange save_audio_devices(rust::Str input, rust::Str output, bool sounds,
   prefs.setValue("bitrate", options.bitrate);
   prefs.setValue("stereo", options.stereo);
   prefs.setValue("red", options.red);
+  prefs.setValue("echoCancel", options.echo_cancel);
+  prefs.setValue("noiseSuppression", options.noise_suppression);
   prefs.sync();
   if (prefs.status() != QSettings::NoError)
     throw std::runtime_error("Не удалось сохранить настройки звука");

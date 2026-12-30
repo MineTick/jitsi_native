@@ -35,6 +35,8 @@ PanelDialog {
                 bitrate.currentIndex = Math.max(0, bitrate.indexOfValue(list.bitrate || 96000))
                 stereo.checked = !!list.stereo
                 red.checked = !!list.red
+                echoCancel.checked = !!list.echoCancel
+                noiseSuppression.checked = !!list.noiseSuppression
             }
             input.load(list.inputs, list.input)
             output.load(list.outputs, list.output)
@@ -189,8 +191,18 @@ PanelDialog {
                 objectName: "opusRed"
                 text: qsTr("Opus RED · защита от потерь")
             }
+            AudioSwitch {
+                id: echoCancel
+                objectName: "echoCancel"
+                text: qsTr("Подавлять эхо от динамиков")
+            }
+            AudioSwitch {
+                id: noiseSuppression
+                objectName: "noiseSuppression"
+                text: qsTr("Подавлять фоновый шум")
+            }
             Label {
-                text: qsTr("Изменения вступят в силу при следующем входе, если их поддерживает сервер. RED дублирует пакеты при потерях и переходит в резерв при стабильной связи.")
+                text: qsTr("Изменения вступят в силу при следующем входе. Фильтры микрофона работают на этом устройстве. Стерео и RED зависят от сервера. RED дублирует пакеты при потерях.")
                 color: "#bfc1d8"
                 font.pixelSize: 14
                 wrapMode: Text.WordWrap
@@ -249,8 +261,11 @@ PanelDialog {
                 text: qsTr("Сохранить")
                 enabled: !root.loading
                 onClicked: {
+                    const features = {stereo: stereo.checked, red: red.checked,
+                        echoCancel: echoCancel.checked, noiseSuppression: noiseSuppression.checked}
                     const error = root.session.backend.save_audio([input.currentValue, output.currentValue],
-                        sounds.checked, chatSounds.checked, bitrate.currentValue, stereo.checked, red.checked)
+                        sounds.checked, chatSounds.checked, bitrate.currentValue,
+                        Object.keys(features).filter(key => features[key]))
                     if (error)
                         root.session.warning(error)
                     else
