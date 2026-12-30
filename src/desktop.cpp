@@ -17,6 +17,12 @@
 #include <QUuid>
 #include <clocale>
 
+#ifdef Q_OS_MACOS
+#include <QtPlugin>
+Q_IMPORT_PLUGIN(QDarwinMicrophonePermissionPlugin)
+Q_IMPORT_PLUGIN(QDarwinCameraPermissionPlugin)
+#endif
+
 QImage video_frame(quint32 id, QSize requested = {});
 
 bool save_download(rust::Str path, rust::Slice<const uint8_t> data) {

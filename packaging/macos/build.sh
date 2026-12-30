@@ -44,9 +44,6 @@ plugins=$(qmake -query QT_INSTALL_PLUGINS)
 mkdir -p "$contents/PlugIns/imageformats"
 cp "$plugins/imageformats/libqsvg.dylib" "$contents/PlugIns/imageformats/"
 macdeployqt "$app" -qmldir="$PWD/qml" -no-strip -verbose=2
-if [[ -d "$plugins/permissions" ]]; then
-    ditto "$plugins/permissions" "$contents/PlugIns/permissions"
-fi
 
 echo "[$(date -u +%T)] Bundling GStreamer"
 # GStreamer resolves plugins and its scanner relative to libgstreamer
@@ -75,6 +72,11 @@ codesign --verify --deep --strict "$app"
 
 # Ignore Qt and GStreamer search paths inherited from the build environment
 echo "[$(date -u +%T)] Checking plugins and startup"
+nm -U "$bin" >"$work/symbols"
+for permission in Microphone Camera; do
+    grep -F "qt_static_plugin_QDarwin${permission}PermissionPlugin" "$work/symbols"
+    grep -F "_QDarwin${permission}PermissionRequest" "$work/symbols"
+done
 mkdir "$work/home"
 for element in webrtcbin nicesrc dtlssrtpenc opusenc vp8enc osxaudiosrc osxaudiosink avfvideosrc; do
     if ! env -i HOME="$work/home" PATH=/usr/bin:/bin GST_REGISTRY="$work/plugins.bin" \

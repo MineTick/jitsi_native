@@ -77,6 +77,23 @@ fn main() {
     let pip = if macos {
         println!("cargo:rustc-link-arg=-Wl,-headerpad_max_install_names");
         println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../Resources/gstreamer/lib");
+        let qmake = std::env::var_os("QMAKE").unwrap_or_else(|| "qmake".into());
+        let plugins = Command::new(qmake)
+            .args(["-query", "QT_INSTALL_PLUGINS"])
+            .output()
+            .expect("Failed to run qmake");
+        assert!(plugins.status.success(), "Cannot locate Qt plugins");
+        let plugins = String::from_utf8(plugins.stdout).unwrap();
+        let plugins = plugins.trim();
+        println!("cargo:rustc-link-search=native={plugins}/permissions");
+        // Qt links permission checks and requests separately
+        println!("cargo:rustc-link-lib=static=qdarwinmicrophonepermission");
+        println!("cargo:rustc-link-arg=-Wl,-u,_QDarwinMicrophonePermissionRequest");
+        println!("cargo:rustc-link-lib=static=qdarwincamerapermission");
+        println!("cargo:rustc-link-arg=-Wl,-u,_QDarwinCameraPermissionRequest");
+        println!("cargo:rustc-link-lib=framework=AVFoundation");
+        println!("cargo:rustc-link-lib=framework=Foundation");
+        println!("cargo:rustc-link-lib=objc");
         None
     } else {
         pip_support()
