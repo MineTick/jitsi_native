@@ -134,6 +134,43 @@ mod tests {
     use anyhow::Result;
     use std::time::Duration;
 
+    #[tokio::test]
+    async fn microphone_filters() -> Result<()> {
+        ffi::init_gst();
+        let mut calls = Vec::new();
+        for (echo_cancel, noise_suppression) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let options = ffi::AudioOptions {
+                echo_cancel,
+                noise_suppression,
+                ..Default::default()
+            };
+            let mut media = ffi::new_media(Box::new(Events(tx)), options);
+            media.pin_mut().track(false, 111, 1234, 96000, false, 0)?;
+            media.pin_mut().test_microphone()?;
+            tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let event = rx.recv().await.unwrap();
+                    match event.kind.as_str() {
+                        "voice" => return Ok::<_, anyhow::Error>(()),
+                        "error" | "device" => anyhow::bail!("{}", event.value),
+                        "audio-warning" => {
+                            assert!(echo_cancel || noise_suppression);
+                            eprintln!("{}", event.value);
+                        }
+                        _ => {}
+                    }
+                }
+            })
+            .await??;
+            // Keep both echo probes alive to catch name collisions
+            calls.push(media);
+        }
+        Ok(())
+    }
+
     #[test]
     fn late_video_and_stalled_decoder() -> Result<()> {
         ffi::init_gst();
