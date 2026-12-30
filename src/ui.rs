@@ -150,16 +150,10 @@ impl ffi::Conference {
         let (tx, rx) = mpsc::unbounded_channel();
         self.as_mut().rust_mut().tx = Some(tx);
         let thread = self.qt_thread();
-        let player = std::cell::RefCell::new(tokio::task::JoinSet::new());
-        let chat_player = std::cell::RefCell::new(tokio::task::JoinSet::new());
+        let sound = crate::media::sound_player(crate::media::ffi::play_sound);
         let win = move |kind: &'static str, data: String| {
             if kind == "sound" {
-                let channel = if data == "message" {
-                    &chat_player
-                } else {
-                    &player
-                };
-                crate::media::sound(&mut channel.borrow_mut(), &data);
+                sound(&data);
                 return;
             }
             let _ = thread.queue(move |mut object| {

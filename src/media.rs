@@ -102,20 +102,30 @@ pub struct Event {
 
 pub struct Events(pub mpsc::UnboundedSender<Event>);
 
-pub fn sound(player: &mut tokio::task::JoinSet<()>, name: &str) {
-    let wav: &[u8] = match name {
-        "joined" => include_bytes!("../sounds/joined.wav"),
-        "left" => include_bytes!("../sounds/left.wav"),
-        "message" => include_bytes!("../sounds/incomingMessage.wav"),
-        _ => return,
+pub fn sound_player(play: impl Fn(&'static [u8], bool) + Clone + Send + 'static) -> impl Fn(&str) {
+    let channel = |chat| {
+        // Bound the backlog without blocking XMPP on the audio device
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        let play = play.clone();
+        std::thread::spawn(move || {
+            for wav in rx {
+                play(wav, chat);
+            }
+        });
+        tx
     };
-    // Coalesce bursts within each notification channel
-    if let Some(Err(error)) = player.try_join_next() {
-        eprintln!("Не удалось воспроизвести уведомление: {error}");
-    }
-    if player.is_empty() {
-        let chat = name == "message";
-        player.spawn_blocking(move || ffi::play_sound(wav, chat));
+    let room = channel(false);
+    let chat = channel(true);
+    move |name| {
+        let result = match name {
+            "joined" => room.try_send(include_bytes!("../sounds/joined.wav")),
+            "left" => room.try_send(include_bytes!("../sounds/left.wav")),
+            "message" => chat.try_send(include_bytes!("../sounds/incomingMessage.wav")),
+            _ => return,
+        };
+        if let Err(error) = result {
+            eprintln!("Не удалось поставить уведомление {name} в очередь: {error}");
+        }
     }
 }
 
@@ -135,6 +145,38 @@ mod tests {
     use crate::jingle::{Desktop, Offer, Track, H264};
     use anyhow::Result;
     use std::time::Duration;
+
+    #[test]
+    fn notification_burst() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(0);
+        let sound = sound_player(move |wav, chat| {
+            let _ = tx.send((wav, chat));
+        });
+        for event in ["joined", "left", "joined", "message", "message"] {
+            sound(event);
+        }
+        let mut room = Vec::new();
+        let mut messages = 0;
+        for _ in 0..5 {
+            let (wav, chat) = rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("lost notification");
+            if chat {
+                assert!(wav == include_bytes!("../sounds/incomingMessage.wav"));
+                messages += 1;
+            } else {
+                room.push(wav);
+            }
+        }
+        assert_eq!(messages, 2);
+        assert!(
+            room == [
+                include_bytes!("../sounds/joined.wav"),
+                include_bytes!("../sounds/left.wav"),
+                include_bytes!("../sounds/joined.wav")
+            ]
+        );
+    }
 
     #[tokio::test]
     async fn microphone_filters() -> Result<()> {
