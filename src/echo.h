@@ -9,7 +9,8 @@
 // Match slow devices to the recent speaker mix before WebRTC fine alignment
 class Echo {
   // Store 10 ms frames and compare 200 ms of audio at 1 ms resolution
-  static constexpr int history = 200, window = 20, bins = 10, jitter = 4;
+  static constexpr int window = 20, bins = 10, maxLag = 180;
+  static constexpr int history = maxLag + 2 * window;
   using Stereo = std::array<gint16, 960>;
   using Signature = std::array<float, bins>;
   QMutex lock;
@@ -19,7 +20,7 @@ class Echo {
   std::array<float, window * bins> mic{};
   gint64 written = 0, cursor = -1, lastWrite = 0;
   float speakerMean = 0, micMean = 0;
-  int frames = 0, delay = 0, candidate = -1;
+  int frames = 0, delay = 0, candidate = -1, late = 0;
 
   static Signature signature(const gint16 *data, int channels, float &mean) {
     Signature result;
@@ -42,7 +43,7 @@ class Echo {
     }
     double best = 0.4 * 0.4;
     int lag = -1;
-    for (int i = 0; i <= (history - window - jitter) * bins; ++i) {
+    for (int i = 0; i <= maxLag * bins; ++i) {
       const auto *p = search.data() + (history - window) * bins - i;
       const auto dot = std::inner_product(mic.begin(), mic.end(), p, 0.0);
       const auto power = std::inner_product(p, p + mic.size(), p, 0.0);
@@ -80,18 +81,38 @@ public:
     if (size != 480 * channels * sizeof(gint16) ||
         gst_buffer_extract(input, 0, block.data(), size) != size)
       return GST_PAD_PROBE_DROP;
+    const bool discont = GST_BUFFER_FLAG_IS_SET(input, GST_BUFFER_FLAG_DISCONT);
+    if (discont) {
+      // Discard the partial correlation window but keep the learned delay
+      frames = 0;
+      micMean = 0;
+      candidate = -1;
+    }
     const auto key = signature(block.data(), channels, micMean);
     std::copy(key.begin(), key.end(), mic.begin() + frames * bins);
     ++frames;
     {
       QMutexLocker guard(&lock);
-      const bool live = written && g_get_monotonic_time() - lastWrite < 200000;
+      const bool live =
+          written && g_get_monotonic_time() - lastWrite < window * 10000;
       if (!live) {
         candidate = -1;
+        cursor = -1;
         delay = frames = 0;
       }
-      if (cursor < 0 || cursor >= written || written - 1 - cursor > jitter)
+      // Only a sustained backlog indicates lost capture frames
+      const auto backlog = written - 1 - cursor;
+      late = backlog > 4 ? late + 1 : 0;
+      if (cursor < 0 || backlog > window || late == window) {
         cursor = written - 1;
+        late = 0;
+      }
+      if (cursor >= written) {
+        // A late render callback must not repeat an older reference frame
+        if (delay > 0)
+          --delay;
+        cursor = written - 1;
+      }
       if (frames == window) {
         for (int i = 0; i < history; ++i) {
           auto &part = render[(cursor + 1 + i) % history];
