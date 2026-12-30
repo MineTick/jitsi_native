@@ -29,8 +29,12 @@ bin="$contents/MacOS/jitsi-native"
 bundle="$contents/Resources/gstreamer"
 mkdir -p "$contents/MacOS" "$bundle/lib" "$bundle/libexec"
 cp packaging/macos/Info.plist "$contents"
-plutil -lint "$contents/Info.plist"
 cp "$CARGO_TARGET_DIR/$target/release/jitsi-native" "$bin"
+version=$(DYLD_FRAMEWORK_PATH="$(qmake -query QT_INSTALL_LIBS)" DYLD_LIBRARY_PATH="$gst/lib" "$bin" --version)
+base=${version%%[-+]*}
+plutil -insert CFBundleShortVersionString -string "$base" "$contents/Info.plist"
+plutil -insert CFBundleVersion -string "${GITHUB_RUN_NUMBER:-1}" "$contents/Info.plist"
+plutil -lint "$contents/Info.plist"
 cp LICENSE NOTICE "$contents/Resources/"
 cp sounds/LICENSE "$contents/Resources/jitsi-meet-LICENSE"
 cp emoji/LICENSE "$contents/Resources/unicode-LICENSE"
@@ -78,6 +82,10 @@ for permission in Microphone Camera; do
     grep -F "_QDarwin${permission}PermissionRequest" "$work/symbols"
 done
 mkdir "$work/home"
+[[ $(env -i HOME="$work/home" PATH=/usr/bin:/bin "$bin" --version) == "$version" ]]
+if [[ -n ${GITHUB_OUTPUT:-} ]]; then
+    echo "version=$version" >> "$GITHUB_OUTPUT"
+fi
 for element in webrtcbin nicesrc dtlssrtpenc opusenc vp8enc osxaudiosrc osxaudiosink avfvideosrc \
     audiomixer audiobuffersplit webrtcdsp webrtcechoprobe wavparse; do
     if ! env -i HOME="$work/home" PATH=/usr/bin:/bin GST_REGISTRY="$work/plugins.bin" \
