@@ -13,7 +13,7 @@ class Media {
   void source(unsigned channel, bool enabled, const std::string &device);
 
 public:
-  explicit Media(rust::Box<Events> events);
+  Media(rust::Box<Events> events, AudioOptions options);
   ~Media();
   bool enable_h264(uint8_t level, uint8_t extra_vp8);
   bool receive_h264(uint8_t pt, uint8_t level);
@@ -40,7 +40,8 @@ public:
   void screen(int32_t fd, uint32_t node, uint64_t serial, bool enabled);
   void ice_server(rust::Str uri, bool relay_only);
 };
-std::unique_ptr<Media> new_media(rust::Box<Events> events);
+std::unique_ptr<Media> new_media(rust::Box<Events> events,
+                                 AudioOptions options);
 void init_gst();
 int32_t frame_height(uint32_t id, int32_t width, int32_t height);
 rust::String audio_devices();

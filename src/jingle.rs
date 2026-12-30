@@ -845,6 +845,7 @@ mod tests {
             bitrate: 192000,
             stereo: true,
             red: true,
+            ..Default::default()
         };
         for (pair, settings, expected, bitrate) in [
             ("109/109", options, 113, 192000),

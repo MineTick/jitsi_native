@@ -1741,7 +1741,7 @@ impl<'a> Room<'a> {
             self.restarting_until = None;
             self.pending_restart = None;
             let (tx, events) = mpsc::unbounded_channel();
-            let mut peer = ffi::new_media(Box::new(Events(tx.clone())));
+            let mut peer = ffi::new_media(Box::new(Events(tx.clone())), self.join.audio);
             let preference = std::env::var("JITSI_NATIVE_VIDEO_CODEC").unwrap_or_default();
             let lossless = matches!(preference.as_str(), "lossless" | "h265" | "vp9");
             let offered = |name| {
@@ -2540,6 +2540,7 @@ impl<'a> Room<'a> {
                 );
                 emit(self.window, "frame", json!([key, id]).to_string());
             }
+            "audio-warning" => emit(self.window, "warning", event.value),
             "device" if event.id == 4 => emit(
                 self.window,
                 "warning",

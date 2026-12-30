@@ -7,6 +7,8 @@ pub mod ffi {
         bitrate: u32,
         stereo: bool,
         red: bool,
+        echo_cancel: bool,
+        noise_suppression: bool,
     }
 
     struct AudioChange {
@@ -39,7 +41,7 @@ pub mod ffi {
         fn preview_image(data: &[u8]) -> String;
         fn update_audio(self: Pin<&mut Media>, change: AudioChange);
         fn recalculate_latency(self: Pin<&mut Media>);
-        fn new_media(events: Box<Events>) -> UniquePtr<Media>;
+        fn new_media(events: Box<Events>, options: AudioOptions) -> UniquePtr<Media>;
         fn enable_h264(self: Pin<&mut Media>, level: u8, extra_vp8: u8) -> bool;
         fn receive_h264(self: Pin<&mut Media>, pt: u8, level: u8) -> bool;
         fn enable_desktop(self: Pin<&mut Media>, pt: u8, hevc: bool, send: bool) -> bool;
@@ -224,11 +226,12 @@ mod tests {
             bitrate: 96000,
             stereo: enhanced,
             red: enhanced,
+            ..Default::default()
         };
         let (a, mut a_rx) = mpsc::unbounded_channel();
         let (b, mut b_rx) = mpsc::unbounded_channel();
-        let mut caller = ffi::new_media(Box::new(Events(a)));
-        let mut client = ffi::new_media(Box::new(Events(b)));
+        let mut caller = ffi::new_media(Box::new(Events(a)), options);
+        let mut client = ffi::new_media(Box::new(Events(b)), options);
         // The level 3.1 viewer can decode H.264 but only sends VP8.
         let vp8_viewer = network && h264 == 31;
         let mut source = Offer {

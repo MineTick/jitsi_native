@@ -1370,6 +1370,7 @@ struct MediaData {
   gint64 sampleTime = 0;
   QString codec;
   bool stereo = false;
+  bool noiseSuppression = false;
   guint opusRate = 0;
   bool tcpLimited = false;
   uint32_t requestedHeight = 0;
@@ -1469,12 +1470,27 @@ QImage video_frame(quint32 id, QSize requested) {
   return ok ? image : QImage{};
 }
 
-std::unique_ptr<Media> new_media(rust::Box<Events> events) {
-  return std::make_unique<Media>(std::move(events));
+std::unique_ptr<Media> new_media(rust::Box<Events> events,
+                                 AudioOptions options) {
+  return std::make_unique<Media>(std::move(events), options);
 }
 
-Media::Media(rust::Box<Events> events) : d(std::make_unique<MediaData>()) {
+Media::Media(rust::Box<Events> events, AudioOptions options)
+    : d(std::make_unique<MediaData>()) {
   d->events = std::make_shared<rust::Box<Events>>(std::move(events));
+  if (options.echo_cancel || options.noise_suppression) {
+    const bool dsp = hasElements({"webrtcdsp"});
+    d->noiseSuppression = dsp && options.noise_suppression;
+    if (dsp && options.echo_cancel &&
+        hasElements({"webrtcechoprobe", "audiobuffersplit"}))
+      d->mix.echo = std::make_unique<Echo>();
+    if (!dsp || (options.echo_cancel && !d->mix.echo))
+      (*d->events)
+          ->notify("audio-warning", 0,
+                   !dsp ? "Фильтры микрофона недоступны. Не найден webrtcdsp."
+                        : "Эхоподавление недоступно. Проверьте webrtcechoprobe "
+                          "и audiobuffersplit.");
+  }
   g_object_set_data(G_OBJECT(d->pipeline), "mix", &d->mix);
   if (!d->rtc)
     return;
@@ -3025,8 +3041,48 @@ void Media::source(unsigned channel, bool enabled, const std::string &device) {
                 d->screen.caps(true) + "\"";
   else
     pipeline += raw(video, d->stereo);
+  const auto probe = std::string("echo-") + GST_OBJECT_NAME(d->pipeline);
+  if (!video && (d->mix.echo || d->noiseSuppression)) {
+    if (d->mix.echo)
+      pipeline += " ! audiobuffersplit output-buffer-duration=1/100 "
+                  "strict-buffer-size=true "
+                  "! tee name=blocks blocks. ! webrtcechoprobe name=" +
+                  probe +
+                  " ! fakesink sync=false async=false blocks. ! webrtcdsp "
+                  "echo-cancel=true probe=" +
+                  probe;
+    else
+      pipeline += " ! webrtcdsp echo-cancel=false";
+    pipeline += " gain-control=false";
+    pipeline += d->noiseSuppression
+                    ? " noise-suppression=true noise-suppression-level=moderate"
+                    : " noise-suppression=false";
+  }
   pipeline += " ! appsink name=capture sync=false emit-signals=true";
   dev = parse(pipeline, false);
+  if (!video && d->mix.echo) {
+    // Both branches run synchronously on the microphone clock
+    g_autoptr(GstElement) ref =
+        gst_bin_get_by_name(GST_BIN(dev), probe.c_str());
+    g_autoptr(GstPad) pad = gst_element_get_static_pad(ref, "sink");
+    gst_pad_add_probe(
+        pad,
+        GstPadProbeType(GST_PAD_PROBE_TYPE_BUFFER |
+                        GST_PAD_PROBE_TYPE_QUERY_UPSTREAM),
+        [](GstPad *, GstPadProbeInfo *info, gpointer data) {
+          if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) {
+            return static_cast<Echo *>(data)->reference(info);
+          } else if (GST_QUERY_TYPE(GST_PAD_PROBE_INFO_QUERY(info)) ==
+                     GST_QUERY_LATENCY) {
+            // The in-memory reference is already aligned to capture time
+            gst_query_set_latency(GST_PAD_PROBE_INFO_QUERY(info), FALSE, 0,
+                                  GST_CLOCK_TIME_NONE);
+            return GST_PAD_PROBE_HANDLED;
+          }
+          return GST_PAD_PROBE_OK;
+        },
+        d->mix.echo.get(), nullptr);
+  }
   watch(dev, d->events, channel);
   auto *input = GST_ELEMENT(gst_object_ref(d->input[channel]));
   auto *ctx = new Context{d->events, channel, input, key};

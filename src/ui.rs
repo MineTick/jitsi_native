@@ -319,6 +319,7 @@ impl ffi::Conference {
             bitrate,
             stereo,
             red,
+            ..Default::default()
         };
         match crate::media::ffi::save_audio_devices(
             &input.to_string(),
