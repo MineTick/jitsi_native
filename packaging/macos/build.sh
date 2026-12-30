@@ -79,7 +79,7 @@ for permission in Microphone Camera; do
 done
 mkdir "$work/home"
 for element in webrtcbin nicesrc dtlssrtpenc opusenc vp8enc osxaudiosrc osxaudiosink avfvideosrc \
-    audiomixer audiobuffersplit webrtcdsp webrtcechoprobe; do
+    audiomixer audiobuffersplit webrtcdsp webrtcechoprobe wavparse; do
     if ! env -i HOME="$work/home" PATH=/usr/bin:/bin GST_REGISTRY="$work/plugins.bin" \
         GST_PLUGIN_SYSTEM_PATH="$bundle/lib/gstreamer-1.0" \
         GST_PLUGIN_SCANNER="$bundle/libexec/gstreamer-1.0/gst-plugin-scanner" \
