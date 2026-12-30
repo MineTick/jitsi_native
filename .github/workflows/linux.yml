@@ -2,6 +2,9 @@ name: Linux (x86_64)
 
 on:
   workflow_call:
+    outputs:
+      version:
+        value: ${{ jobs.build.outputs.version }}
   workflow_dispatch:
 
 permissions:
@@ -9,6 +12,8 @@ permissions:
 
 jobs:
   build:
+    outputs:
+      version: ${{ steps.client.outputs.version }}
     runs-on: ubuntu-24.04
     container: ubuntu:26.04
     timeout-minutes: 40
@@ -35,9 +40,12 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@v2
       - name: Build and verify startup
+        id: client
         run: |
           cargo fetch --locked
           ./jitsi-dev build
+          version=$(target/release/jitsi-native --version)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Package the client and installer
         run: |
           for script in diagnose.sh diagnose-audio.sh diagnose-video.sh; do

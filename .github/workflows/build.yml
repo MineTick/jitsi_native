@@ -28,9 +28,20 @@ jobs:
       - name: Publish both builds
         env:
           GH_TOKEN: ${{ github.token }}
+          LINUX_VERSION: ${{ needs.linux.outputs.version }}
+          MACOS_VERSION: ${{ needs.macos.outputs.version }}
         run: |
-          build="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
-          gh release create "build-$build" --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --prerelease --title "Jitsi Native · $build" \
+          if [[ -z "$LINUX_VERSION" || "$LINUX_VERSION" != "$MACOS_VERSION" ]]; then
+            echo "::error::Version mismatch (Linux '$LINUX_VERSION', macOS '$MACOS_VERSION')"
+            exit 1
+          fi
+          tag="v$LINUX_VERSION"
+          if published=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" \
+              --json isDraft,targetCommitish --jq 'select(.isDraft == false) | .targetCommitish') && [[ "$published" == "$GITHUB_SHA" ]]; then
+            echo "$tag already published"
+            exit 0
+          fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --prerelease --title "Jitsi Native · $tag" \
             --notes "Сборка ветки main из коммита $GITHUB_SHA." \
             Jitsi-Native-Linux-x86_64.tar.gz Jitsi-Native-Monterey-x86_64.dmg

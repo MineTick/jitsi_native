@@ -2,6 +2,9 @@ name: macOS Monterey (Intel)
 
 on:
   workflow_call:
+    outputs:
+      version:
+        value: ${{ jobs.dmg.outputs.version }}
   workflow_dispatch:
 
 permissions:
@@ -9,6 +12,8 @@ permissions:
 
 jobs:
   dmg:
+    outputs:
+      version: ${{ steps.client.outputs.version }}
     runs-on: macos-15-intel
     timeout-minutes: 50
     env:
@@ -61,6 +66,7 @@ jobs:
           done
           find "$gst/lib/pkgconfig" -type f -name '*.pc' -exec sed -i '' "s|^prefix=.*|prefix=$gst|" {} +
       - name: Build and verify the Intel app
+        id: client
         run: bash packaging/macos/build.sh
       - uses: actions/upload-artifact@v7
         with:
