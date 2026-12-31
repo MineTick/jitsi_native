@@ -60,13 +60,31 @@ Flickable {
         spacing: 6
         anchors.right: content.right
         anchors.verticalCenter: brand.verticalCenter
-        enabled: !root.session.busy
+        IconButton {
+            id: copyLog
+            objectName: "copyLastDiagnostics"
+            visible: !root.session.joined && root.session.diagnostics.length > 0
+            text: qsTr("Скопировать лог связи")
+            iconName: "copy"
+            iconSize: 19
+            onClicked: root.session.copyDiagnostics()
+        }
+        IconButton {
+            objectName: "saveLastDiagnostics"
+            visible: copyLog.visible
+            text: qsTr("Сохранить лог связи")
+            iconName: "save"
+            iconSize: 19
+            onClicked: root.session.saveDiagnostics()
+        }
         ActionButton {
+            enabled: !root.session.busy
             text: qsTr("Мои комнаты")
             icon { source: "icons/star.svg"; color: "white"; width: 17; height: 17 }
             onClicked: rooms.active = true
         }
         ActionButton {
+            enabled: !root.session.busy
             text: qsTr("Вход по XMPP")
             flat: true
             onClicked: {

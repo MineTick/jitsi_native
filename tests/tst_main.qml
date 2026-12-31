@@ -9,6 +9,8 @@ Item {
 
     QtObject {
         id: stub
+        property string copied
+        function copy_diagnostics(text) { copied = text }
         signal update(string kind, string data)
         function stats() {}
         function audio_devices() {
@@ -37,6 +39,32 @@ Item {
 
         function toast() {
             return findChild(win.contentItem.Overlay.overlay, "errorToast")
+        }
+
+        function test_copyAfterLeaving() {
+            const copy = findChild(win.contentItem, "copyLastDiagnostics")
+            const save = findChild(win.contentItem, "saveLastDiagnostics")
+            verify(!!copy && !copy.visible)
+            verify(!!save && !save.visible)
+            stub.update("joined", "demo")
+            tryCompare(win, "meetingProgress", 1)
+            stub.update("status", "В комнате")
+            stub.update("end", "")
+            tryCompare(win, "meetingProgress", 0)
+            verify(copy.visible && copy.enabled)
+            verify(save.visible && save.enabled)
+            mouseClick(save)
+            const dialog = findChild(win, "diagnosticsFile")
+            tryVerify(() => dialog.visible)
+            verify(dialog.snapshot.includes("В комнате"))
+            dialog.reject()
+            compare(dialog.snapshot, "")
+            verify(!toast())
+            mouseClick(copy)
+            verify(stub.copied.includes("В комнате"))
+            verify(!stub.copied.includes("demo"))
+            tryVerify(() => !!toast())
+            compare(toast().message, "Лог связи скопирован")
         }
 
         function test_leaveDuringEntry() {

@@ -11,10 +11,17 @@ Item {
     Component {
         id: lobby
         JoinView {
+            id: joinView
             width: root.width
             height: root.height
             session: Session {
-                backend: QtObject { signal update(string kind, string data) }
+                parent: joinView
+                backend: QtObject {
+                    signal update(string kind, string data)
+                    property string copied
+                    function join() {}
+                    function copy_diagnostics(text) { copied = text }
+                }
                 status: qsTr("Подключение к серверу\nПовторная попытка")
             }
         }
@@ -23,6 +30,34 @@ Item {
     TestCase {
         name: "JoinView"
         when: windowShown
+
+        function test_diagnosticsAfterFailedJoin() {
+            const view = createTemporaryObject(lobby, root)
+            const room = view.session
+            const copy = findChild(view, "copyLastDiagnostics")
+            const save = findChild(view, "saveLastDiagnostics")
+            room.join("https://meet.example/demo?jwt=private", "Иван", "secret")
+            room.backend.update("status", "Подключение к XMPP...")
+            tryVerify(() => copy.visible && copy.enabled && save.visible && save.enabled)
+            room.backend.update("end", "Ошибка private")
+            tryCompare(view, "entrance", 1)
+            verify(copy.visible && copy.enabled && save.visible && save.enabled)
+            copy.click()
+            const log = room.backend.copied
+            verify(log.includes("Загрузка настроек") && log.includes("Подключение к XMPP"))
+            verify(log.includes("join-failed"))
+            verify(!/Иван|secret|demo|private|meet\.example/.test(log))
+            save.click()
+            const dialog = findChild(room, "diagnosticsFile")
+            tryVerify(() => dialog.visible)
+            compare(dialog.snapshot, log)
+            dialog.reject()
+            room.join("https://meet.example/other", "Иван", "")
+            room.backend.update("status", "Вход в комнату...")
+            room.backend.update("joined", "other")
+            verify(room.diagnosticText().includes("Вход в комнату"))
+            verify(!room.diagnosticText().includes("join-failed"))
+        }
 
         function test_version() {
             const previous = Qt.application.version
