@@ -192,6 +192,7 @@ struct Call {
     events: mpsc::UnboundedReceiver<Event>,
     offer: Offer,
     trickle_answer: Option<String>,
+    bridge_candidate: Option<&'static str>,
     accept_id: u64,
     sid: String,
     from: String,
@@ -337,6 +338,19 @@ impl Call {
             state.starting = starting;
             true
         });
+    }
+
+    fn checks_deadline(&self) -> Option<Instant> {
+        let setup = self.setup.as_ref()?;
+        if matches!(self.checks, IceChecks::Started) {
+            return None;
+        }
+        let wait = if self.bridge_candidate.is_some() && setup.acknowledged {
+            Duration::from_millis(350)
+        } else {
+            Duration::from_secs(1)
+        };
+        Some(setup.since + wait)
     }
 
     fn start_checks(&mut self, reason: &'static str) {
@@ -1927,8 +1941,17 @@ impl<'a> Room<'a> {
                 .and_then(|c| c.attribute("id"))
                 .filter(|id| !id.is_empty())
                 .map(str::to_owned);
-            // JVB learns the active address from authenticated ICE checks
-            let trickle_answer = (bridge_id.is_none() || !setup.remote).then_some(answer);
+            let bridge_candidate = match self.route {
+                _ if bridge_id.is_none() || !setup.remote => None,
+                IceRoute::Auto if self.ice_servers.iter().any(|s| s.starts_with("stun:")) => {
+                    Some("srflx")
+                }
+                IceRoute::Auto => None,
+                _ => Some("relay"),
+            };
+            let trickle_answer =
+                (bridge_id.is_none() || !setup.remote || bridge_candidate.is_some())
+                    .then_some(answer);
             let call = Call {
                 lossless,
                 downloads: HashMap::new(),
@@ -1943,6 +1966,7 @@ impl<'a> Room<'a> {
                 events,
                 offer,
                 trickle_answer,
+                bridge_candidate,
                 accept_id: fastrand::u64(..),
                 sid: sid.into(),
                 from: from.into(),
@@ -2086,6 +2110,9 @@ impl<'a> Room<'a> {
             if call.disconnected.is_some_and(|deadline| now >= deadline) {
                 return self.media_failed();
             }
+            if call.checks_deadline().is_some_and(|at| now >= at) {
+                call.start_checks("ICE checks by timer");
+            }
             let Some(setup) = &mut call.setup else {
                 if std::mem::take(&mut call.refresh_screen) {
                     call.peer.pin_mut().refresh_screen();
@@ -2110,10 +2137,6 @@ impl<'a> Room<'a> {
                 if setup.last_stall.replace(reason) != Some(reason) {
                     emit(self.window, "warning", reason);
                 }
-            } else if elapsed >= Duration::from_secs(1)
-                && !matches!(call.checks, IceChecks::Started)
-            {
-                call.start_checks("ICE checks by timer");
             }
             if no_relay
                 && (self.had_media
@@ -2382,6 +2405,26 @@ impl<'a> Room<'a> {
             let Some(answer) = &call.trickle_answer else {
                 continue;
             };
+            if let Some(kind) = call.bridge_candidate {
+                // Give JVB the mapped address without revealing LAN addresses
+                if !matches!(call.checks, IceChecks::Waiting) {
+                    continue;
+                }
+                candidates.retain_mut(|line| {
+                    if line.split_ascii_whitespace().nth(7) != Some(kind) {
+                        return false;
+                    }
+                    *line = line
+                        .split_ascii_whitespace()
+                        .take(8)
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    true
+                });
+                if candidates.is_empty() {
+                    continue;
+                }
+            }
             let xml = call.offer.trickle(
                 answer,
                 event.id as usize,
@@ -2751,7 +2794,15 @@ async fn serve(
     let mut ping = false;
     let mut media = Vec::new();
     loop {
+        let checks = room
+            .call
+            .as_ref()
+            .and_then(Call::checks_deadline)
+            .or_else(|| room.pending_restart.as_ref().map(|_| room.restart_allowed));
         tokio::select! {
+            _ = tokio::time::sleep_until(checks.unwrap_or(start)), if checks.is_some() => {
+                room.check_setup(Instant::now())?;
+            }
             _ = tokio::time::sleep_until(deadline.unwrap_or(start)), if room.reconnecting => {
                 bail!("Не удалось восстановить связь за 5 минут")
             }
@@ -3551,6 +3602,64 @@ mod tests {
         while let Ok(Packet::Stanza(xml)) = out.try_recv() {
             assert!(!xml.contains("action='transport-info'"));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn bridge_checks_wait_for_a_mapped_address_without_sending_the_lan() -> Result<()> {
+        let server = meeting_server()?;
+        for (mode, kind) in [("", "srflx"), ("udp", "relay"), ("1", "relay")] {
+            let (mut room, mut out) = joined(&server);
+            room.join.relay_mode = mode.into();
+            room.ice_servers = vec![
+                "stun://127.0.0.1:3478".into(),
+                "turn://u:p@127.0.0.1:3478".into(),
+                "turns://u:p@127.0.0.1:5349?transport=tcp".into(),
+            ];
+            offer_audio(&mut room)?;
+            let accept = stanza(&mut out);
+            let ack = |xml: &str| -> Result<String> {
+                let doc = Document::parse(xml)?;
+                let id = doc.root_element().attribute("id").unwrap();
+                Ok(format!("<iq type='result' from='room/focus' id='{id}'/>"))
+            };
+            room.receive(&ack(&accept)?)?;
+            assert_eq!(room.call.as_ref().unwrap().offer.candidates.len(), 1);
+            let local = |value: &str| Event {
+                kind: "ice".into(),
+                id: 0,
+                value: value.to_owned(),
+            };
+            let address = format!(
+                "candidate:2 1 udp 90 192.0.2.1 40404 typ {kind} raddr 192.168.1.2 rport 5555"
+            );
+            let batch = [
+                local("candidate:1 1 udp 100 192.168.1.2 5555 typ host"),
+                local(&address),
+            ];
+            room.media_events(batch.into_iter())?;
+            assert!(stanza(&mut out).contains("<presence"));
+            let info = stanza(&mut out);
+            assert!(info.contains("action='transport-info'") && info.contains("192.0.2.1"));
+            assert!(!info.contains("192.168.1.2") && !info.contains("rel-port="));
+            room.receive(&ack(&info)?)?;
+            assert!(room.call.as_ref().unwrap().offer.candidates.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn missing_mapped_address_does_not_hold_up_ice() -> Result<()> {
+        let server = meeting_server()?;
+        let (mut room, mut out) = joined(&server);
+        room.ice_servers = vec!["stun://127.0.0.1:3478".into()];
+        offer_audio(&mut room)?;
+        let accept = stanza(&mut out);
+        let doc = Document::parse(&accept)?;
+        let id = doc.root_element().attribute("id").unwrap();
+        room.receive(&format!("<iq type='result' from='room/focus' id='{id}'/>"))?;
+        room.check_setup(Instant::now() + Duration::from_millis(500))?;
+        assert!(room.call.as_ref().unwrap().offer.candidates.is_empty());
         Ok(())
     }
 
