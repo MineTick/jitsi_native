@@ -2082,9 +2082,8 @@ bool Media::adapt(uint8_t viewer_limit, bool try_udp) {
         uplink = 20;
         d->cooldown = 3;
       } else if (!d->cooldown) {
-        const int floor = congested ? 20 : std::min(uplink, 45);
-        uplink = std::max(floor, uplink * 4 / 5);
-        d->cooldown = 3;
+        uplink = std::max(20, uplink * 4 / 5);
+        d->cooldown = loss * 100 >= 8 * 256 ? 2 : 3;
       }
     } else if (loss == 0 && video.clean >= 3 && !d->cooldown && !d->recovery &&
                !deferred && uplink < 100) {
@@ -2795,6 +2794,19 @@ void Media::test_feedback() {
   adapt(100);
   if (d->percent != 25)
     throw std::runtime_error("Viewer bandwidth recovered too quickly");
+  for (guint i = 135; i < 175; ++i)
+    report(i, 0);
+  if (d->percent != 100)
+    throw std::runtime_error("Screen failed to recover its full budget");
+  for (guint i = 175; i < 191; ++i)
+    report(i, i % 2 ? 42 : 0, 0);
+  if (d->uplink != 20 || d->percent != 20)
+    throw std::runtime_error("Persistent 16.4% screen loss left budget at " +
+                             std::to_string(d->uplink) + "%");
+  for (guint i = 191; i < 198; ++i)
+    report(i, 0);
+  if (d->uplink <= 20 || d->uplink > 40 || d->tcpLimited)
+    throw std::runtime_error("Screen did not recover gradually after loss");
   ScreenPacing pacing;
   pacing.losslessRate = 800000;
   pacing.encoded(1000000, 10000);
