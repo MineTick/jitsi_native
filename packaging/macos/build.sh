@@ -20,7 +20,8 @@ export PKG_CONFIG_ALLOW_CROSS=1
 pkg-config --atleast-version=1.28 gstreamer-webrtc-1.0
 target=x86_64-apple-darwin
 export CARGO_TARGET_DIR="$PWD/target"
-cargo build --locked --release --target "$target"
+cargo_args=(--locked --release --target "$target")
+cargo build "${cargo_args[@]}"
 
 work=$(mktemp -d "$CARGO_TARGET_DIR/monterey.XXXXXXXX")
 app="$work/image/Jitsi Native.app"
@@ -38,6 +39,12 @@ plutil -lint "$contents/Info.plist"
 cp LICENSE NOTICE "$contents/Resources/"
 cp sounds/LICENSE "$contents/Resources/jitsi-meet-LICENSE"
 cp emoji/LICENSE "$contents/Resources/unicode-LICENSE"
+
+# Compile while deploying Qt, but run tests only against the signed bundle
+echo "[$(date -u +%T)] Compiling microphone tests"
+cargo test "${cargo_args[@]}" --no-run &
+test_build=$!
+trap 'wait' EXIT
 
 # Keep macdeployqt from processing every GStreamer plugin as a Qt dependency.
 echo "[$(date -u +%T)] Deploying Qt"
@@ -96,13 +103,15 @@ for element in webrtcbin nicesrc dtlssrtpenc opusenc vp8enc osxaudiosrc osxaudio
         exit 1
     fi
 done
+wait "$test_build"
 echo "[$(date -u +%T)] Testing echo cancellation with bundled plugins"
 DYLD_LIBRARY_PATH="$bundle/lib" DYLD_FRAMEWORK_PATH="$contents/Frameworks" \
     GST_REGISTRY_1_0="$work/test-plugins.bin" GST_PLUGIN_PATH_1_0="" \
     GST_PLUGIN_SYSTEM_PATH_1_0="$bundle/lib/gstreamer-1.0" \
     GST_PLUGIN_SCANNER_1_0="$bundle/libexec/gstreamer-1.0/gst-plugin-scanner" \
-    cargo test --locked --release --target "$target" media::tests::microphone_ -- \
-        --include-ignored --test-threads=1 --nocapture
+    cargo test "${cargo_args[@]}" media::tests::microphone_ -- \
+        --include-ignored --test-threads=1 --nocapture &
+test_run=$!
 env -i HOME="$work/home" PATH=/usr/bin:/bin DYLD_PRINT_LIBRARIES=1 \
     "$bin" >"$work/startup.log" 2>&1 &
 pid=$!
@@ -120,5 +129,6 @@ ln -s /Applications "$work/image/Applications"
 dmg=Jitsi-Native-Monterey-x86_64.dmg
 hdiutil create -volname "Jitsi Native" -srcfolder "$work/image" -format UDZO "$work/$dmg"
 hdiutil verify "$work/$dmg"
+wait "$test_run"
 mv "$work/$dmg" "target/$dmg"
 printf 'Приложение %s\nОбраз %s\n' "$app" "$PWD/target/$dmg"
