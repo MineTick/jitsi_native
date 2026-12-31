@@ -21,6 +21,7 @@ pub mod ffi {
     }
     extern "RustQt" {
         #[qobject]
+        #[qproperty(bool, inhibit_display)]
         type Conference = super::Controller;
 
         #[qinvokable]
@@ -134,6 +135,7 @@ pub struct Join {
 
 #[derive(Default)]
 pub struct Controller {
+    inhibit_display: bool,
     tx: Option<mpsc::UnboundedSender<Command>>,
 }
 

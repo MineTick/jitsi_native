@@ -1,3 +1,4 @@
+#include "display.h"
 #include "jitsi-native/src/native.h"
 #include "jitsi-native/src/ui.cxxqt.h"
 #include <QBuffer>
@@ -147,6 +148,9 @@ int run_desktop() {
   std::setlocale(LC_NUMERIC, "C");
 
   Conference conference;
+  DisplayInhibitor display;
+  QObject::connect(&conference, &Conference::inhibit_displayChanged, &display,
+                   [&] { display.setActive(conference.getInhibit_display()); });
   QQmlApplicationEngine engine;
   engine.addImageProvider("video", new Frames);
   engine.setInitialProperties({{"backend", QVariant::fromValue(&conference)}});

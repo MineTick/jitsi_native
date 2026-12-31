@@ -64,6 +64,7 @@ fn main() {
     }
     println!("cargo:rustc-env=JITSI_VERSION={version}");
     println!("cargo:rerun-if-changed=src/native.h");
+    println!("cargo:rerun-if-changed=src/display.h");
     println!("cargo:rerun-if-changed=src/audio.h");
     println!("cargo:rerun-if-changed=src/echo.h");
     println!("cargo:rerun-if-changed=src/media_socket.h");
@@ -99,9 +100,12 @@ fn main() {
         println!("cargo:rustc-link-arg=-Wl,-u,_QDarwinCameraPermissionRequest");
         println!("cargo:rustc-link-lib=framework=AVFoundation");
         println!("cargo:rustc-link-lib=framework=Foundation");
+        println!("cargo:rustc-link-lib=framework=IOKit");
+        println!("cargo:rustc-link-lib=framework=CoreFoundation");
         println!("cargo:rustc-link-lib=objc");
         None
     } else {
+        builder = builder.qt_module("DBus");
         pip_support()
     };
     if pip.is_some() {
