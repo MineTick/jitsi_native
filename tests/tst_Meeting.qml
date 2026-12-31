@@ -147,6 +147,25 @@ Item {
             compare(warnings.count, 1)
         }
 
+        function test_invitationFragments_data() {
+            return [
+                {tag: "after", suffix: "#jn-meeting=0123abcdef#extra", expected: "0123abcdef"},
+                {tag: "before", suffix: "#extra#JN-MEETING=0123ABCDEF", expected: "0123abcdef"},
+                {tag: "firstValid", suffix: "#jn-meeting=bad#jn-meeting=0123abcdef#jn-meeting=1111111111", expected: "0123abcdef"},
+                {tag: "tooLong", suffix: "#jn-meeting=0123abcdef0#extra", expected: ""},
+                {tag: "query", suffix: "?jn-meeting=0123abcdef#extra", expected: ""}
+            ]
+        }
+
+        function test_invitationFragments(data) {
+            stub.update("end", "")
+            room.join("https://meet.example/demo" + data.suffix, "Аня", "")
+            stub.update("meeting-code", "9876543210")
+            compare(warnings.count, data.expected ? 1 : 0)
+            compare(room.expectedMeeting, data.expected)
+            verify(room.joined && !room.reconnecting)
+        }
+
         function test_manualRejoin() {
             const view = createTemporaryObject(meeting, root)
             const tools = findChild(view, "meetingTools")
