@@ -1883,7 +1883,17 @@ static GstWebRTCICETransport *bundleTransport(GstElement *rtc) {
   return transport;
 }
 
-rust::String Media::negotiate(rust::Str offer) {
+rust::String Media::negotiate(rust::Str offer, bool loopback) {
+  if (loopback) {
+    // libnice skips loopback when it finds a regular network interface.
+    g_autoptr(GstWebRTCICE) ice = nullptr;
+    g_object_get(d->rtc, "ice-agent", &ice, nullptr);
+    gboolean added = FALSE;
+    if (ice)
+      g_signal_emit_by_name(ice, "add-local-ip-address", "127.0.0.1", &added);
+    if (!added)
+      throw std::runtime_error("Не удалось настроить локальный адрес ICE");
+  }
   start(d->pipeline);
   setRemote(d->rtc, offer, GST_WEBRTC_SDP_TYPE_OFFER);
   auto answer = localSdp(d.get(), "create-answer", "answer");

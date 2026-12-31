@@ -24,7 +24,7 @@ public:
   void stats();
   bool adapt(uint8_t viewer_limit, bool try_udp = false);
   void test_feedback();
-  rust::String negotiate(rust::Str offer);
+  rust::String negotiate(rust::Str offer, bool loopback);
   rust::String test_offer();
   void answer(rust::Str sdp);
   void candidate(uint32_t index, rust::Str value);

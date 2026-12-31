@@ -1886,7 +1886,17 @@ impl<'a> Room<'a> {
                 )?;
             }
             peer.pin_mut().quality(self.screen_height);
-            let answer = peer.pin_mut().negotiate(&offer.sdp)?;
+            let loopback = self.route == IceRoute::Auto
+                && matches!(
+                    self.server.websocket.host_str(),
+                    Some("127.0.0.1" | "localhost")
+                )
+                && !offer.candidates.is_empty()
+                && offer
+                    .candidates
+                    .iter()
+                    .all(|(_, line)| line.split_ascii_whitespace().nth(4) == Some("127.0.0.1"));
+            let answer = peer.pin_mut().negotiate(&offer.sdp, loopback)?;
             let accept = offer.accept(&answer, &self.endpoint)?;
             let setup = Setup {
                 since: Instant::now(),
@@ -3455,15 +3465,47 @@ mod tests {
     }
 
     fn offer_audio_with_bridge(room: &mut Room<'_>, bridge: &str) -> Result<()> {
+        offer_audio_at(room, bridge, "192.0.2.2")
+    }
+
+    fn offer_audio_at(room: &mut Room<'_>, bridge: &str, ip: &str) -> Result<()> {
         ffi::init_gst();
         let xml = format!("<jingle action='session-initiate' sid='one'>
             {bridge}
             <content name='audio'><description media='audio'><payload-type id='111' name='opus'/></description>
             <transport ufrag='test' pwd='longEnoughPasswordForIce'>
-            <candidate foundation='1' component='1' protocol='udp' priority='100' ip='192.0.2.2' port='10000' type='host'/>
+            <candidate foundation='1' component='1' protocol='udp' priority='100' ip='{ip}' port='10000' type='host'/>
             <fingerprint hash='sha-256' setup='actpass'>{}</fingerprint></transport></content></jingle>", ["AA";32].join(":"));
         let doc = Document::parse(&xml)?;
         room.jingle(doc.root_element(), "room/focus")
+    }
+
+    #[tokio::test]
+    async fn local_bridge_gathers_loopback_ice() -> Result<()> {
+        let server = Instance::from_config(
+            "http://127.0.0.1:18082/".parse()?,
+            "demo".into(),
+            String::new(),
+            false,
+            "hosts:{domain:'meet.jitsi'}",
+        )?;
+        let (mut room, _out) = joined(&server);
+        offer_audio_at(&mut room, "", "127.0.0.1")?;
+        let events = &mut room.call.as_mut().unwrap().events;
+        timeout(Duration::from_secs(3), async {
+            loop {
+                let event = events.recv().await.expect("missing local candidate");
+                if event.kind == "ice" {
+                    let mut fields = event.value.split_ascii_whitespace();
+                    if fields.nth(2).unwrap().eq_ignore_ascii_case("udp") {
+                        assert!(fields.nth(1) == Some("127.0.0.1"), "expected loopback ICE");
+                        break;
+                    }
+                }
+            }
+        })
+        .await?;
+        Ok(())
     }
 
     #[test]

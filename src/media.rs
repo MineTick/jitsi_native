@@ -54,7 +54,7 @@ pub mod ffi {
             stereo: bool,
             red: u8,
         ) -> Result<()>;
-        fn negotiate(self: Pin<&mut Media>, offer: &str) -> Result<String>;
+        fn negotiate(self: Pin<&mut Media>, offer: &str, loopback: bool) -> Result<String>;
         #[allow(dead_code)]
         fn test_offer(self: Pin<&mut Media>) -> Result<String>;
         #[allow(dead_code)]
@@ -429,7 +429,7 @@ mod tests {
                 offer.red,
             )?;
         }
-        let answer = client.pin_mut().negotiate(&offer.sdp)?;
+        let answer = client.pin_mut().negotiate(&offer.sdp, false)?;
         if offer.extra_vp8 == 101 {
             assert!(answer.lines().any(|l| l == "a=rtcp-fb:101 nack"));
             assert!(!answer.contains("a=rtcp-fb:101 nack pli"));
