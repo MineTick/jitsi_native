@@ -3072,13 +3072,13 @@ void Media::test_echo(bool stereo, bool burst) {
   auto *mic = gst_bin_get_by_name(GST_BIN(d->devices[0]), "mic");
   struct Room {
     GstElement *mic;
-    bool stereo;
+    bool stereo, burst;
     unsigned lag(unsigned frame) const {
-      return (frame < 300) == stereo ? 48216 : 2616;
+      // Some devices change their latency while the speakers are idle
+      return (frame < 300 || (burst && frame >= 840)) == stereo ? 48217 : 2619;
     }
     float delay[50000]{};
-    std::atomic<double> power[7]{};
-    double energy = 0;
+    std::atomic<double> power[1160]{};
     unsigned count = 0;
     ~Room() { gst_object_unref(mic); }
   };
@@ -3087,27 +3087,32 @@ void Media::test_echo(bool stereo, bool burst) {
     if (gst_buffer_extract(buf, 0, block, sizeof block) != sizeof block)
       return;
     const unsigned lag = ctx->lag(ctx->count);
-    if (ctx->count % 100 == 0)
-      ctx->energy = 0;
+    double energy = 0;
+    double level = 0;
+    if (ctx->count >= 600 && ctx->count < 680)
+      level = 0.25;
+    if (ctx->count >= 850 && ctx->count < 880)
+      level = 0.065;
+    if (ctx->count >= 1110)
+      level = 0.125;
     for (unsigned i = 0; i < 480; ++i) {
-      float local = ctx->count >= 600 ? 0.25 * std::sin(i * 2 * G_PI / 60) : 0;
+      float local = level * std::sin(i * 2 * G_PI / 60);
       const auto pos = ctx->count * 480 + i;
       ctx->delay[pos % 50000] = 0.25f * (block[2 * i] + block[2 * i + 1]);
       const auto heard = pos + 50000 - lag;
       const float echo =
           ctx->delay[heard % 50000] + 0.3f * ctx->delay[(heard - 713) % 50000];
-      ctx->energy += echo * echo;
+      energy += echo * echo;
       block[2 * i] = block[2 * i + 1] = local + echo;
     }
+    if (ctx->count < std::size(ctx->power))
+      ctx->power[ctx->count] = energy / 480;
     ++ctx->count;
-    if (ctx->count <= 680 && (ctx->count % 100 == 0 || ctx->count == 680))
-      ctx->power[(ctx->count - 1) / 100] =
-          ctx->energy / ((ctx->count == 680 ? 80 : 100) * 480);
     auto *copy = gst_buffer_new_memdup(block, sizeof block);
     GST_BUFFER_DURATION(copy) = GST_BUFFER_DURATION(buf);
     gst_app_src_push_buffer(GST_APP_SRC(ctx->mic), copy);
   };
-  auto *room = new Room{mic, stereo};
+  auto *room = new Room{mic, stereo, burst};
   g_signal_connect_data(
       monitor, "handoff", G_CALLBACK(+echo), room,
       [](gpointer p, GClosure *) { delete static_cast<Room *>(p); },
@@ -3120,7 +3125,15 @@ void Media::test_echo(bool stereo, bool burst) {
   if (d->mix.attach(456) != second || d->mix.inputs.size() != 2)
     throw std::runtime_error("Duplicate playback input");
   gint64 energy = 0;
-  for (int i = 0; i < 680; ++i) {
+  double dryEnergy = 0, onsetDry = 0, onsetWet = 0;
+  double tone = 0;
+  int onset = -1;
+  bool leaked = false;
+  for (int i = 0; i < 1160; ++i) {
+    if (i == 680)
+      volume(456, 0);
+    if (i == 900)
+      volume(456, 100);
     if (i == 300) {
       g_print("AEC restarting output at block=%d, delay=%.1f->%.1f ms\n", i,
               room->lag(i - 1) / 48.0, room->lag(i) / 48.0);
@@ -3159,13 +3172,65 @@ void Media::test_echo(bool stereo, bool burst) {
       throw std::runtime_error("Invalid microphone block " + std::to_string(i) +
                                ", bytes=" + std::to_string(size) +
                                " expected=" + std::to_string(n * 2));
-    if (i % 100 == 0)
-      energy = 0;
+    gint64 wet = 0;
     for (unsigned j = 0; j < n; ++j)
-      energy += block[j] * block[j];
+      wet += block[j] * block[j];
+    constexpr double scale = 0.8 * 32768;
+    const double dryBlock = room->power[i].load() * scale * scale;
+    if (i == 300 || i == 900) {
+      if (onset < 0)
+        throw std::runtime_error("Missing remote audio before pause");
+      onset = -1;
+      onsetDry = onsetWet = 0;
+    }
+    if (onset < 0 && dryBlock > 300 * 300)
+      onset = i;
+    if (onset >= 0 && i < onset + 50) {
+      onsetDry += dryBlock;
+      onsetWet += double(wet) / n;
+      const auto blocks = i - onset + 1;
+      if (blocks == 1 || blocks == 10 || blocks == 50) {
+        g_print("AEC onset block=%d delay=%.1f ms duration=%d ms echo=%.1f "
+                "output=%.1f RMS "
+                "attenuation=%.2f dB\n",
+                onset, room->lag(i) / 48.0, blocks * 10,
+                std::sqrt(onsetDry / blocks), std::sqrt(onsetWet / blocks),
+                onsetWet ? 10 * std::log10(onsetDry / onsetWet) : INFINITY);
+        if (blocks >= 10)
+          leaked |= onsetWet * 100 > onsetDry;
+      }
+    }
+    if (i % 100 == 0) {
+      energy = 0;
+      dryEnergy = 0;
+    }
+    energy += wet;
+    dryEnergy += dryBlock;
+    // Measure the local tone separately so a loud echo cannot pass this check
+    if ((i >= 850 && i < 880) || i >= 1110) {
+      double x = 0, y = 0;
+      for (int j = 0; j < 480; ++j) {
+        const auto phase = j * 2 * G_PI / 60;
+        const auto v = block[j * (stereo ? 2 : 1)];
+        x += v * std::cos(phase);
+        y += v * std::sin(phase);
+      }
+      tone += std::hypot(x, y) * std::sqrt(2.) / 480;
+      if (i == 879 || i == 1159) {
+        const auto rms = tone / (i == 879 ? 30 : 50);
+        const int minimum = i == 879 ? 500 : 1000;
+        g_print("AEC local speech block=%d output=%.1f RMS minimum=%d RMS\n", i,
+                rms, minimum);
+        if (rms < minimum)
+          throw std::runtime_error("Local speech lost around pause");
+        tone = 0;
+      }
+    }
+    if (i >= 680)
+      continue;
     if (i % 100 == 99 || i == 679) {
       const double rms = std::sqrt(double(energy) / ((i % 100 + 1) * n));
-      const double dry = std::sqrt(room->power[i / 100].load()) * 0.8 * 32768;
+      const double dry = std::sqrt(dryEnergy / (i % 100 + 1));
       if (i != 299 && i != 599 && i != 679) {
         g_print(
             "AEC adapting block=%d delay=%.1f ms echo=%.1f output=%.1f RMS\n",
@@ -3195,6 +3260,10 @@ void Media::test_echo(bool stereo, bool burst) {
         throw std::runtime_error("Echo still audible");
     }
   }
+  if (onset < 900 || onset >= 1060)
+    throw std::runtime_error("Missing echo after pause");
+  if (leaked)
+    throw std::runtime_error("Echo leaked at speech onset");
 }
 
 void Media::test_microphone() {
