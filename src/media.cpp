@@ -88,6 +88,7 @@ struct Context {
   }
   bool stereo = false;
   bool lossless = false;
+  Echo *echo = nullptr;
 };
 
 void connect(GstElement *element, const char *signal, GCallback callback,
@@ -233,6 +234,8 @@ GstFlowReturn sample(GstAppSink *sink, Context *ctx) {
         return GST_FLOW_OK;
     }
     auto *copy = gst_buffer_copy(buffer);
+    if (ctx->echo)
+      ctx->echo->suppress(copy);
     if (ctx->id == 4) {
       // The sound card consumes PCM continuously, independent of RTP offsets
       GST_BUFFER_OFFSET(copy) = GST_BUFFER_OFFSET_END(copy) =
@@ -264,6 +267,8 @@ GstFlowReturn sample(GstAppSink *sink, Context *ctx) {
                             nullptr);
       gst_app_src_set_caps(GST_APP_SRC(ctx->source), caps);
     }
+    if (ctx->id == 0)
+      ctx->meter(copy);
     {
       // The first buffer after an output restart needs the new base time
       QMutexLocker lock(ctx->playbackLock);
@@ -277,7 +282,7 @@ GstFlowReturn sample(GstAppSink *sink, Context *ctx) {
       }
       (*ctx->events)->notify("frame", ctx->ssrc, "");
     }
-    if (ctx->id == 0 || (ctx->id == 4 && ctx->ssrc))
+    if (ctx->id == 4 && ctx->ssrc)
       ctx->meter(buffer);
   } else if (auto image = receivedFrame(sample); !image.isNull()) {
     {
@@ -3305,6 +3310,8 @@ void Media::source(unsigned channel, bool enabled, const std::string &device) {
   watch(dev, d->events, channel);
   auto *input = GST_ELEMENT(gst_object_ref(d->input[channel]));
   auto *ctx = new Context{d->events, channel, input, key};
+  if (!video)
+    ctx->echo = d->mix.echo.get();
   ctx->stereo = d->stereo;
   ctx->lossless = channel == 2 && d->lossless;
   samples(dev, "capture", ctx);

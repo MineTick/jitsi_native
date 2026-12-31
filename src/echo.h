@@ -8,9 +8,9 @@
 
 // Match slow devices to the recent speaker mix before WebRTC fine alignment
 class Echo {
-  // Store 10 ms frames and compare 200 ms of audio at 1 ms resolution
-  static constexpr int window = 20, bins = 10, maxLag = 180;
-  static constexpr int history = maxLag + 2 * window;
+  // Match 20 ms at 4 kHz, verify delay changes over 200 ms
+  static constexpr int window = 20, bins = 40, maxLag = 180, maxBacklog = 20;
+  static constexpr int history = maxLag + window + maxBacklog;
   using Stereo = std::array<gint16, 960>;
   using Signature = std::array<float, bins>;
   QMutex lock;
@@ -20,48 +20,88 @@ class Echo {
   std::array<float, window * bins> mic{};
   gint64 written = 0, cursor = -1, lastWrite = 0;
   float speakerMean = 0, micMean = 0;
-  int frames = 0, delay = 0, candidate = -1, late = 0;
+  float gain = 1, target = 1;
+  int delay = 0, candidate = -1, late = 0;
   unsigned blocks = 0, skipped = 0, repeated = 0, missing = 0;
 
   static Signature signature(const gint16 *data, int channels, float &mean) {
     Signature result;
     // Average before downsampling so fractional delays still correlate
+    const auto count = (480 / bins) * channels;
     for (auto &value : result) {
-      const auto sum = std::accumulate(data, data + 48 * channels, 0);
-      value = float(sum) / channels - mean;
-      mean += value * 0.5f;
-      data += 48 * channels;
+      const auto sum = std::accumulate(data, data + count, 0);
+      value = float(sum) / count - mean;
+      mean += value * 0.3f;
+      data += count;
     }
     return result;
   }
 
   void match() {
-    const auto energy =
-        std::inner_product(mic.begin(), mic.end(), mic.begin(), 0.0);
-    if (energy == 0) {
+    constexpr int n = 2 * bins;
+    const auto start = mic.end() - n;
+    const auto energy = std::inner_product(start, mic.end(), start, 0.f);
+    // Dither and the decaying DC estimate must not reset the delay in silence
+    constexpr float floor = 16 * 16 * n;
+    if (energy < floor) {
       candidate = -1;
       return;
     }
-    double best = 0.4 * 0.4;
+    float best = 0.6f * 0.6f;
     int lag = -1;
+    double power = std::inner_product(search.end() - n, search.end(),
+                                      search.end() - n, 0.);
     for (int i = 0; i <= maxLag * bins; ++i) {
-      const auto *p = search.data() + (history - window) * bins - i;
-      const auto dot = std::inner_product(mic.begin(), mic.end(), p, 0.0);
-      const auto power = std::inner_product(p, p + mic.size(), p, 0.0);
+      const auto p = search.end() - n - i;
+      if (i)
+        power += double(p[0] * p[0]) - double(p[n] * p[n]);
+      if (power < floor || energy > 4 * power)
+        continue;
+      const auto dot = std::inner_product(start, mic.end(), p, 0.f);
       if (dot * dot > best * energy * power) {
         best = dot * dot / (energy * power);
-        lag = i / bins;
+        lag = i;
       }
     }
-    // Require two consistent matches and leave a few blocks for WebRTC
-    if (lag >= 0 && candidate >= 0 && std::abs(lag - candidate) <= 2 &&
-        (lag < delay + 2 || lag > delay + 12))
-      delay = std::max(0, lag - 5);
+    if (lag >= 0) {
+      const auto p = search.end() - mic.size() - lag;
+      const auto dot = std::inner_product(mic.begin(), mic.end(), p, 0.f);
+      const auto a =
+          std::inner_product(mic.begin(), mic.end(), mic.begin(), 0.f);
+      const auto b = std::inner_product(p, p + mic.size(), p, 0.f);
+      const bool stable = dot * dot > 0.4f * a * b;
+      const bool consecutive = candidate >= 0 && std::abs(lag - candidate) <= 2;
+      const int frames = lag / bins;
+      if (stable && consecutive && (frames < delay + 2 || frames > delay + 12))
+        delay = std::max(0, frames - 4);
+      // Leave independent speech at full gain while WebRTC adapts
+      if (stable || consecutive)
+        target = std::clamp((0.7f - best) * 5, 0.03f, 1.f);
+    }
     candidate = lag;
   }
 
 public:
   bool trace = false;
+
+  void suppress(GstBuffer *buffer) {
+    if (gain == 1 && target == 1)
+      return;
+    const auto size = gst_buffer_get_size(buffer);
+    const int channels = size == sizeof(Stereo) ? 2 : 1;
+    GstMapInfo map;
+    if (size != 480 * channels * sizeof(gint16) ||
+        !gst_buffer_map(buffer, &map, GST_MAP_READWRITE))
+      return;
+    auto *data = reinterpret_cast<gint16 *>(map.data);
+    // Ramp both channels together after WebRTC sees the full microphone
+    for (int i = 0; i < 480; ++i) {
+      gain += std::clamp(target - gain, -1.f / 48, 1.f / 96);
+      for (int c = 0; c < channels; ++c, ++data)
+        *data = gint16(*data * gain);
+    }
+    gst_buffer_unmap(buffer, &map);
+  }
 
   void record(GstBuffer *buffer) {
     Stereo block{};
@@ -77,6 +117,7 @@ public:
   }
 
   GstPadProbeReturn reference(GstPadProbeInfo *info) {
+    target = 1;
     auto *input = GST_PAD_PROBE_INFO_BUFFER(info);
     Stereo block{};
     const auto size = gst_buffer_get_size(input);
@@ -87,28 +128,30 @@ public:
     const bool discont = GST_BUFFER_FLAG_IS_SET(input, GST_BUFFER_FLAG_DISCONT);
     if (discont) {
       // Discard the partial correlation window but keep the learned delay
-      frames = 0;
+      mic.fill(0);
       micMean = 0;
+      gain = 1;
       candidate = -1;
     }
     const auto key = signature(block.data(), channels, micMean);
-    std::copy(key.begin(), key.end(), mic.begin() + frames * bins);
-    ++frames;
+    std::copy(mic.begin() + bins, mic.end(), mic.begin());
+    std::copy(key.begin(), key.end(), mic.end() - bins);
     const auto expected = cursor - delay;
     const auto before = delay;
+    bool live;
     {
       QMutexLocker guard(&lock);
-      const bool live =
-          written && g_get_monotonic_time() - lastWrite < window * 10000;
+      live = written && g_get_monotonic_time() - lastWrite < maxBacklog * 10000;
       if (!live) {
+        delay = 0;
         candidate = -1;
         cursor = -1;
-        delay = frames = 0;
+        mic.fill(0);
       }
       // Only a sustained backlog indicates lost capture frames
       const auto backlog = written - 1 - cursor;
       late = backlog > 4 ? late + 1 : 0;
-      if (cursor < 0 || backlog > window || late == window) {
+      if (cursor < 0 || backlog > maxBacklog || late == maxBacklog) {
         cursor = written - 1;
         late = 0;
       }
@@ -118,7 +161,7 @@ public:
           --delay;
         cursor = written - 1;
       }
-      if (frames == window) {
+      if (live) {
         for (int i = 0; i < history; ++i) {
           auto &part = render[(cursor + 1 + i) % history];
           std::copy(part.begin(), part.end(), search.begin() + i * bins);
@@ -138,15 +181,13 @@ public:
       else
         block.fill(0);
     }
-    if (frames == window) {
-      frames = 0;
+    if (live)
       match();
-    }
     if (trace) {
       if (blocks % 100 == 99 || before != delay || discont)
         g_print("AEC ref block=%u lag_ms=%d shift_ms=%d->%d skipped=%u "
                 "repeated=%u missing=%u%s\n",
-                blocks, candidate < 0 ? -1 : candidate * 10, before * 10,
+                blocks, candidate < 0 ? -1 : candidate * 10 / bins, before * 10,
                 delay * 10, skipped, repeated, missing,
                 discont ? " DISCONT" : "");
       ++blocks;
