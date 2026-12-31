@@ -44,6 +44,7 @@
   <file>qml/icons/hand.svg</file>
   <file>qml/icons/star.svg</file>
   <file>qml/icons/copy.svg</file>
+  <file>qml/icons/save.svg</file>
   <file>qml/icons/eye.svg</file>
   <file>qml/icons/shield.svg</file>
   <file>qml/icons/more.svg</file>

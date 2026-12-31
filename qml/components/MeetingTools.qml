@@ -138,11 +138,29 @@ ActionButton {
                     font.weight: Font.DemiBold
                     Layout.fillWidth: true
                 }
+                ActionButton {
+                    id: copyLog
+                    objectName: "copyDiagnostics"
+                    text: qsTr("Скопировать лог")
+                    icon { source: "../icons/copy.svg"; color: "white"; width: 17; height: 17 }
+                    flat: true
+                    enabled: root.session.diagnostics.length > 0
+                    onClicked: root.session.copyDiagnostics()
+                }
+                ActionButton {
+                    objectName: "saveDiagnostics"
+                    text: qsTr("Сохранить лог")
+                    icon { source: "../icons/save.svg"; color: "white"; width: 17; height: 17 }
+                    flat: true
+                    enabled: copyLog.enabled
+                    onClicked: root.session.saveDiagnostics()
+                }
                 IconButton { iconName: "close"; text: qsTr("Закрыть"); onClicked: panel.close() }
             }
             Label {
                 readonly property var cfg: root.session.codec
                 text: qsTr("Ваш RTT до моста · %1").arg(root.rtt)
+                    + (root.session.meetingCode ? qsTr("     Код встречи · %1").arg(root.session.meetingCode) : "")
                     + (cfg.bitrate ? "     Opus " + cfg.bitrate / 1000 + qsTr(" кбит/с") +
                         (cfg.stereo ? qsTr(" · стерео") : qsTr(" · моно")) + (cfg.red ? (root.sendingRed ? " · RED" : qsTr(" · RED в резерве")) : "") : "")
                 color: "#99bbf3"

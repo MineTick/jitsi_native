@@ -15,12 +15,19 @@ Item {
         property string sent
         property string reaction
         property int chimes
+        property string copied
+        property string saved
+        function save_diagnostics(path, text) {
+            saved = text
+            return path.toString().endsWith(".txt")
+        }
         property int polls
         property var rttChanges
         function share_rtt(enabled) { rttChanges.push(enabled) }
         function stats() { ++polls }
         signal update(string kind, string data)
         function chat_sound() { ++chimes }
+        function copy_diagnostics(text) { copied = text }
         function chat(message) { sent = message }
         function react(id, emoji) { reaction = id + emoji }
         function quality(height) { heightLimit = height }
@@ -38,6 +45,7 @@ Item {
 
         function init() {
             stub.chimes = 0
+            stub.copied = ""
             stub.polls = 0
             stub.rttChanges = []
             room.book.storage = StandardPaths.writableLocation(StandardPaths.TempLocation)
@@ -91,6 +99,45 @@ Item {
             room.join("https://meet.example/new", "Аня", "")
             verify(!room.diagnosticText().includes("9876543210"))
             verify(!room.diagnosticText().includes("BOSH"))
+        }
+
+        function test_diagnosticsWithoutMedia() {
+            stub.update("end", "")
+            room.join("https://meet.example/demo", "Аня", "")
+            stub.update("status", "В комнате")
+            stub.update("meeting-start", String(Date.now() - 15000))
+            const view = createTemporaryObject(meeting, root)
+            const tools = findChild(view, "meetingTools")
+            tools.click()
+            const copy = findChild(tools, "copyDiagnostics")
+            const save = findChild(tools, "saveDiagnostics")
+            verify(copy.enabled && save.enabled, "Diagnostics before the first WebRTC report")
+            copy.click()
+            verify(stub.copied.includes("joined participants=1"))
+            verify(/joinMs=\d+/.test(stub.copied))
+            verify(stub.copied.includes("В комнате"))
+            verify(stub.copied.includes("serverAgeS=15"))
+            verify(!stub.copied.includes("demo") && !stub.copied.includes("Аня"))
+            room.participant({key: "guest", name: "Ева", mic: false, camera: false})
+            copy.click()
+            verify(stub.copied.includes("participants=2"))
+            verify(!stub.copied.includes("Ева"))
+        }
+
+        function test_saveDiagnostics() {
+            const view = createTemporaryObject(meeting, root)
+            const tools = findChild(view, "meetingTools")
+            tools.click()
+            const save = findChild(tools, "saveDiagnostics")
+            verify(!!save && save.enabled)
+            findChild(tools, "copyDiagnostics").click()
+            save.click()
+            const dialog = findChild(room, "diagnosticsFile")
+            tryVerify(() => dialog.visible)
+            verify(dialog.selectedFile.toString().endsWith(".txt"))
+            stub.update("stats", '{"streams":[],"rtt":120}')
+            dialog.accept()
+            compare(stub.saved, stub.copied)
         }
 
         function test_networkLevels() {
