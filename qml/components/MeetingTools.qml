@@ -132,13 +132,22 @@ ActionButton {
             .arg(s.encodeMs ?? "-").arg(s.loss === undefined ? "-" : s.loss.toFixed(1) + "%") : ""
     }
 
+    function clearPanel() {
+        streams = []
+        rtt = "-"
+        outgoing = ""
+    }
+
     Connections {
         target: root.session
         function onStatistics(report) {
             if (root.connected)
                 root.updateStats(report, Date.now())
         }
-        function onMediaReset() { root.samples = ({}) }
+        function onMediaReset() {
+            root.samples = ({})
+            root.clearPanel()
+        }
         function onJoinedChanged() {
             if (!root.session.joined)
                 shareRtt.checked = false
@@ -149,11 +158,7 @@ ActionButton {
         id: panel
         width: Math.min(646, parent.width - 32)
         padding: 22
-        onClosed: {
-            root.streams = []
-            root.rtt = "-"
-            root.outgoing = ""
-        }
+        onClosed: root.clearPanel()
         contentItem: ColumnLayout {
             spacing: panel.parent.height < 500 ? 8 : 12
             RowLayout {

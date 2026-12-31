@@ -173,6 +173,19 @@ Item {
             compare(stub.saved, stub.copied)
         }
 
+        function test_resetClearsStatsPanel() {
+            const view = createTemporaryObject(meeting, root)
+            const tools = findChild(view, "meetingTools")
+            tools.click()
+            stub.update("stats", JSON.stringify({rtt: 48, streams: [{key: "guest", kind: "audio", ssrc: 2,
+                packets: 70, lost: 2, bytes: 3900}]}))
+            compare(tools.streams.length, 1)
+            stub.update("media-reset", "ice=Auto cause=ice-failed connectedMs=4209")
+            compare(tools.streams.length, 0)
+            compare(tools.rtt, "-")
+            verify(room.diagnosticText().includes("rttMs=48"))
+        }
+
         function test_receiveLossDetails() {
             const view = createTemporaryObject(meeting, root)
             const tools = findChild(view, "meetingTools")
