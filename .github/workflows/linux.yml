@@ -19,25 +19,40 @@ jobs:
     timeout-minutes: 40
     env:
       RUSTFLAGS: -C link-arg=-fuse-ld=lld
+      DEBIAN_FRONTEND: noninteractive
     steps:
-      - name: Install build and runtime dependencies
-        env:
-          DEBIAN_FRONTEND: noninteractive
+      - name: Prepare APT and checkout tools
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates git zstd build-essential cargo lld cmake pkg-config python3 \
+          apt-get install -y --no-install-recommends ca-certificates git zstd
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v5
+        with:
+          path: /tmp/apt-archives/*.deb
+          key: ubuntu-26.04-amd64-apt-${{ hashFiles('.github/workflows/linux.yml') }}
+      - name: Install build and runtime dependencies
+        run: |
+          mkdir -p /tmp/apt-archives/partial
+          apt-get -o Dir::Cache::archives=/tmp/apt-archives install -y --no-install-recommends \
+            build-essential cargo lld cmake pkg-config python3 \
             qt6-base-dev qt6-declarative-dev qt6-qpa-plugins qt6-svg-plugins \
             qml6-module-qtcore qml6-module-qtqml-workerscript qml6-module-qtmultimedia \
             qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-dialogs \
             qml6-module-qtquick-layouts qml6-module-qtquick-shapes \
             qml6-module-qtquick-templates qml6-module-qtquick-window \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
-            libgstreamer-plugins-bad1.0-dev libnice-dev \
+            libgstreamer-plugins-bad1.0-0 libnice-dev \
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-nice
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+          # The full development package also installs the OpenCV SDK
+          cd /tmp
+          version=$(dpkg-query -W -f='${Version}' libgstreamer-plugins-bad1.0-0)
+          apt-get download "libgstreamer-plugins-bad1.0-dev=$version"
+          dpkg-deb --fsys-tarfile libgstreamer-plugins-bad1.0-dev_*.deb | tar -xC / \
+            ./usr/include/gstreamer-1.0/gst/webrtc \
+            ./usr/lib/x86_64-linux-gnu/pkgconfig/gstreamer-webrtc-1.0.pc \
+            ./usr/lib/x86_64-linux-gnu/libgstwebrtc-1.0.so
       - uses: Swatinem/rust-cache@v2
       - name: Build and verify startup
         id: client
