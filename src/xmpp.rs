@@ -591,7 +591,7 @@ impl<'a> Room<'a> {
         Ok(())
     }
 
-    fn status(&self, s: &str) {
+    fn status(&self, s: &'static str) {
         emit(self.window, "status", s);
     }
 
@@ -2110,7 +2110,7 @@ impl<'a> Room<'a> {
         }
         if let Some(call) = self.call.as_mut() {
             if call.disconnected.is_some_and(|deadline| now >= deadline) {
-                return self.media_failed();
+                return self.media_failed("disconnected-timeout");
             }
             if call.checks_deadline().is_some_and(|at| now >= at) {
                 call.start_checks("ICE checks by timer");
@@ -2132,7 +2132,7 @@ impl<'a> Room<'a> {
                 && !setup.ice_ready
                 && call.bridge_id.is_some();
             if elapsed >= Duration::from_secs(30) {
-                return self.media_failed();
+                return self.media_failed("setup-timeout");
             }
             if elapsed >= Duration::from_secs(15) {
                 let reason = setup.stalled();
@@ -2148,7 +2148,7 @@ impl<'a> Room<'a> {
                         .is_some())
             {
                 transport::video_log("ICE allocation timeout", 1);
-                return self.media_failed();
+                return self.media_failed("turn-timeout");
             }
         }
         Ok(())
@@ -2168,16 +2168,23 @@ impl<'a> Room<'a> {
         }
         self.tried_udp_on_stall = true;
         transport::video_log("ICE TCP fallback", 1);
-        self.route = IceRoute::UdpRelay;
-        self.media_failed()
+        self.media_failed("tcp-stalled")
     }
 
-    fn media_failed(&mut self) -> Result<()> {
+    fn media_failed(&mut self, cause: &'static str) -> Result<()> {
         let Some(call) = self.call.take() else {
             return Ok(());
         };
-        emit(self.window, "media-reset", "");
-        let next = if call.stable() {
+        let age = call.connected_at.map_or(0, |t| t.elapsed().as_millis());
+        emit(
+            self.window,
+            "media-reset",
+            format!("ice={:?} cause={cause} connectedMs={age}", self.route),
+        );
+        let next = if cause == "tcp-stalled" {
+            self.early_failures = 0;
+            Some(IceRoute::UdpRelay)
+        } else if call.stable() {
             self.early_failures = 0;
             Some(self.resume_route(&call))
         } else {
@@ -2372,6 +2379,7 @@ impl<'a> Room<'a> {
                 let _ = tx.try_send(report.to_string());
             }
         }
+        stats["ice"] = json!(format!("{:?}", self.route));
         emit(self.window, "stats", stats.to_string());
     }
 
@@ -2469,7 +2477,7 @@ impl<'a> Room<'a> {
                 transport::video_log("screen TCP limited", usize::from(call.tcp_limited));
             }
             "latency" => call.peer.pin_mut().recalculate_latency(),
-            "ice-failed" => return self.media_failed(),
+            "ice-failed" => return self.media_failed("ice-failed"),
             "ice-disconnected" if call.setup.is_none() && call.disconnected.is_none() => {
                 call.disconnected = Some(after(5));
                 self.status("Восстанавливаем медиасвязь...");
@@ -3791,6 +3799,38 @@ mod tests {
     }
 
     #[test]
+    fn turn_recovery_reports_reset_warning_and_progress() -> Result<()> {
+        let server = meeting_server()?;
+        let (window, updates) = observe(&["status", "media-reset", "warning"]);
+        let (mut room, _out) = incoming_call(&server)?;
+        room.window = &window;
+        room.ice_servers = vec![
+            "turn://u:p@127.0.0.1:3478".into(),
+            "turns://u:p@127.0.0.1:5349?transport=tcp".into(),
+        ];
+        room.media(event("connected"))?;
+        assert_eq!(updates.try_recv()?, "Подключено");
+        room.media(event("ice-failed"))?;
+        assert!(updates
+            .try_recv()?
+            .starts_with("ice=Auto cause=ice-failed "));
+        assert_eq!(
+            updates.try_recv()?,
+            "Переподключаем звук и видео через TURN."
+        );
+        assert_eq!(
+            updates.try_recv()?,
+            "Повторное подключение через TURN по UDP..."
+        );
+        offer_audio(&mut room)?;
+        room.media(event("connected"))?;
+        assert_eq!(room.route, IceRoute::UdpRelay);
+        assert!(room.stage == Stage::Room && !room.link_lost);
+        assert_eq!(updates.try_iter().last().as_deref(), Some("Подключено"));
+        Ok(())
+    }
+
+    #[test]
     fn ice_failure_keeps_the_room_and_requests_one_restart() -> Result<()> {
         let server = meeting_server()?;
         let (window, updates) = observe(&["warning"]);
@@ -3932,7 +3972,7 @@ mod tests {
             "turns://tcp.test:443?transport=tcp".into(),
         ];
         for expected in [Some(IceRoute::UdpRelay), Some(IceRoute::Relay), None] {
-            room.media_failed()?;
+            room.media(event("ice-failed"))?;
             assert!(room.call.is_none() && room.stage == Stage::Room);
             if let Some(route) = expected {
                 assert_eq!(room.route, route);
