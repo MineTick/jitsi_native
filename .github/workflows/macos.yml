@@ -18,17 +18,33 @@ jobs:
     timeout-minutes: 50
     env:
       GST_VERSION: '1.28.10'
+      QT_VERSION: '6.9.3'
+      QT_MODULES: 'qtmultimedia qtimageformats qtshadertools'
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: jurplel/install-qt-action@v4
+      # On a cache hit we only need the SDK, not Python and aqtinstall
+      - uses: actions/cache@v5
+        id: qt
         with:
-          version: '6.9.3'
-          cache: true
-          modules: 'qtmultimedia qtimageformats qtshadertools'
+          path: ${{ runner.temp }}/Qt
+          key: qt-${{ runner.os }}-${{ runner.arch }}-${{ env.QT_VERSION }}-${{ env.QT_MODULES }}
+      - uses: jurplel/install-qt-action@v4
+        if: steps.qt.outputs.cache-hit != 'true'
+        with:
+          dir: ${{ runner.temp }}
+          version: ${{ env.QT_VERSION }}
+          modules: ${{ env.QT_MODULES }}
+          set-env: false
       - name: Prepare Rust and pkg-config
         run: |
+          qt="$RUNNER_TEMP/Qt/$QT_VERSION/macos"
+          test -x "$qt/bin/qmake"
+          echo "$qt/bin" >> "$GITHUB_PATH"
+          echo "QT_ROOT_DIR=$qt" >> "$GITHUB_ENV"
+          echo "QT_PLUGIN_PATH=$qt/plugins" >> "$GITHUB_ENV"
+          echo "QML2_IMPORT_PATH=$qt/qml" >> "$GITHUB_ENV"
           rustup update stable --no-self-update
           rustup default stable
           command -v pkg-config || brew install pkgconf
