@@ -2980,13 +2980,14 @@ async fn serve(
                     }
                 }
                 Some(Command::React(message,emoji))=>room.react(&message,&emoji)?,
-                Some(Command::Leave)|None=>{
+                Some(Command::Rejoin) if room.stage != Stage::Room => {}
+                Some(Command::Leave | Command::Rejoin)|None=>{
                     room.stop_screen()?;
                     room.leave()?;
                     if Instant::now() >= start {
                         let _=timeout(Duration::from_secs(2),wire).await;
                     }
-                    return Ok(false);
+                    return Ok(matches!(command, Some(Command::Rejoin)));
                 }
             },
             _=tick.tick()=>{
@@ -3216,6 +3217,45 @@ mod tests {
             room.receive(&error("not-acceptable"))?;
             assert!(room.room_ping.is_none() && !room.link_lost);
         }
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn manual_rejoin_leaves_before_opening_a_new_connection() -> Result<()> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (window, updates) = observe(&["joined", "rejoined"]);
+        let mut connections = 0;
+        maintain(
+            &window,
+            &meeting_server()?,
+            &Client::new(),
+            reconnect_login(),
+            rx,
+            |mut out, incoming| {
+                connections += 1;
+                let attempt = connections;
+                let tx = tx.clone();
+                async move {
+                    let own = accept_login(&mut out, &incoming, false).await?;
+                    assert!(attempt <= 2);
+                    tx.send(if attempt == 1 {
+                        Command::Rejoin
+                    } else {
+                        Command::Leave
+                    })?;
+                    let xml = match out.recv().await {
+                        Some(Packet::Stanza(xml)) => xml,
+                        _ => bail!("expected unavailable presence"),
+                    };
+                    assert!(xml.contains("unavailable") && xml.contains(&own));
+                    assert!(matches!(out.recv().await, Some(Packet::Close)));
+                    Ok(())
+                }
+            },
+        )
+        .await?;
+        assert_eq!(connections, 2);
+        assert_eq!(updates.try_iter().collect::<Vec<_>>(), ["demo", "[]"]);
         Ok(())
     }
 

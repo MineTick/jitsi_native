@@ -155,6 +155,44 @@ ActionButton {
     }
 
     PanelDialog {
+        id: confirmRejoin
+        objectName: "confirmRejoin"
+        width: Math.min(440, parent.width - 32)
+        padding: 22
+        contentItem: ColumnLayout {
+            spacing: 16
+            Label {
+                text: qsTr("Перезайти по ссылке?")
+                color: "white"
+                font.pixelSize: 20
+                font.weight: Font.DemiBold
+            }
+            Label {
+                text: qsTr("Вы выйдете из текущей встречи. Сервер может открыть другую встречу по той же ссылке. Показ экрана остановится.")
+                color: "#c2c2c2"
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                ActionButton { text: qsTr("Отмена"); flat: true; onClicked: confirmRejoin.reject() }
+                ActionButton {
+                    objectName: "acceptRejoin"
+                    text: qsTr("Перезайти")
+                    enabled: root.connected
+                    onClicked: confirmRejoin.accept()
+                }
+            }
+        }
+        onAccepted: {
+            if (root.connected) {
+                root.session.recordDiagnostic(Date.now(), "manual-rejoin")
+                root.session.backend.rejoin()
+            }
+        }
+    }
+
+    PanelDialog {
         id: panel
         width: Math.min(646, parent.width - 32)
         padding: 22
@@ -198,12 +236,26 @@ ActionButton {
                 wrapMode: Text.Wrap
                 Layout.fillWidth: true
             }
-            AnimatedSwitch {
-                id: shareRtt
-                objectName: "shareRtt"
-                text: qsTr("Показывать мою задержку участникам этой встречи")
-                enabled: root.session.joined
-                onToggled: root.session.backend.share_rtt(checked)
+            RowLayout {
+                Layout.fillWidth: true
+                AnimatedSwitch {
+                    id: shareRtt
+                    objectName: "shareRtt"
+                    text: qsTr("Показывать мою задержку участникам этой встречи")
+                    enabled: root.session.joined
+                    onToggled: root.session.backend.share_rtt(checked)
+                    Layout.fillWidth: true
+                }
+                ActionButton {
+                    objectName: "rejoinMeeting"
+                    text: qsTr("Перезайти")
+                    flat: true
+                    enabled: root.connected
+                    onClicked: {
+                        panel.close()
+                        confirmRejoin.open()
+                    }
+                }
             }
             Label {
                 text: root.outgoing

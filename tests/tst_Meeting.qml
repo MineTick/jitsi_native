@@ -147,6 +147,27 @@ Item {
             compare(warnings.count, 1)
         }
 
+        function test_manualRejoin() {
+            const view = createTemporaryObject(meeting, root)
+            const tools = findChild(view, "meetingTools")
+            tools.click()
+            const button = findChild(tools, "rejoinMeeting")
+            verify(!!button && button.enabled)
+            button.click()
+            const confirm = findChild(tools, "confirmRejoin")
+            tryVerify(() => confirm.visible)
+            confirm.reject()
+            compare(stub.reentries, 0)
+            tools.click()
+            button.click()
+            tryVerify(() => confirm.visible)
+            findChild(confirm, "acceptRejoin").click()
+            compare(stub.reentries, 1)
+            verify(room.diagnosticText().includes("manual-rejoin"))
+            stub.update("reconnecting", "1")
+            verify(!button.enabled)
+        }
+
         function test_diagnosticsKeepMeetingCode() {
             stub.update("xmpp", "WebSocket")
             stub.update("meeting-code", "abcd012345")

@@ -89,6 +89,8 @@ pub mod ffi {
         #[qinvokable]
         fn snapshot(self: &Conference, ssrc: u32);
         #[qinvokable]
+        fn rejoin(self: &Conference);
+        #[qinvokable]
         fn leave(self: &Conference);
         #[qsignal]
         fn update(self: Pin<&mut Conference>, kind: QString, data: QString);
@@ -113,6 +115,7 @@ pub enum Command {
     ChatSound,
     Transfer(String, String),
     React(String, String),
+    Rejoin,
     Leave,
 }
 
@@ -400,6 +403,12 @@ impl ffi::Conference {
     fn share(&self, enable: bool) {
         if let Some(tx) = &self.tx {
             let _ = tx.send(Command::Share(enable));
+        }
+    }
+
+    fn rejoin(&self) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Command::Rejoin);
         }
     }
 
