@@ -6,6 +6,7 @@ import QtQuick.Layouts
 ActionButton {
     id: root
     required property var session
+    readonly property bool connected: session.joined && !session.reconnecting
     property double deadline: 0
     property int seconds: 0
     property var samples: ({})
@@ -42,8 +43,8 @@ ActionButton {
         onTriggered: root.tick(Date.now())
     }
     Timer {
-        running: root.session.joined && !root.session.reconnecting
-        interval: panel.visible ? 1000 : 3000
+        running: root.connected
+        interval: panel.visible || root.session.sharing === "on" ? 1000 : 3000
         repeat: true
         triggeredOnStart: true
         onTriggered: root.session.backend.stats()
@@ -54,6 +55,8 @@ ActionButton {
         const current = {}
         const rows = []
         const reception = {}
+        let loss = -1
+        let lossDetail = ""
         const s = report.send
         if (session.tiles.count && session.tiles.get(0).key === "local") {
             if (report.rtt !== undefined)
@@ -74,8 +77,16 @@ ActionButton {
                 if (received || missing > 0) {
                     // A healthy video stream should not mask gaps in speech
                     const sample = reception[index] ?? {loss: -1, jitter: -1, networkTime: now}
-                    if (missing >= 0)
-                        sample.loss = Math.max(sample.loss, 100 * missing / (received + missing))
+                    if (missing >= 0) {
+                        const total = received + missing
+                        const percent = 100 * missing / total
+                        sample.loss = Math.max(sample.loss, percent)
+                        if (percent > loss) {
+                            loss = percent
+                            lossDetail = missing > 0
+                                ? " rxLost=" + (stream.kind ?? "-") + ":" + missing + "/" + total : ""
+                        }
+                    }
                     sample.jitter = Math.max(sample.jitter, stream.jitter ?? -1)
                     reception[index] = sample
                 }
@@ -91,8 +102,23 @@ ActionButton {
             const kind = stream.kind === "audio" ? qsTr("Звук") : stream.kind === "screen" ? qsTr("Экран") : qsTr("Камера")
             rows.push({title: session.displayName(peer.key, peer.name), kind, rate, lost, jitter, latency})
         }
-        for (const index in reception)
-            session.tiles.set(Number(index), reception[index])
+        let jitter = -1
+        for (const index in reception) {
+            const sample = reception[index]
+            session.tiles.set(Number(index), sample)
+            jitter = Math.max(jitter, sample.jitter)
+        }
+        // Only local metrics belong in the clipboard, never peer rows or keys
+        let line = "ice=" + (report.ice ?? "-") + " rttMs=" + (report.rtt ?? "-")
+            + " rxLoss%=" + (loss < 0 ? "-" : loss.toFixed(1)) + lossDetail
+            + " jitterMs=" + (jitter < 0 ? "-" : jitter)
+        if (s) {
+            line += " screen=" + s.codec + " " + s.height + "p fps=" + s.fps
+                + " kbps=" + s.kbps + " target=" + s.target + " peakKB=" + s.peakKB
+                + " encodeMs=" + (s.encodeMs ?? "-") + " txLoss%=" + (s.loss?.toFixed(1) ?? "-")
+                + " lossAgeS=" + (s.lossAge ?? "-") + " uplink%=" + s.uplink + " viewers%=" + s.viewers
+        }
+        session.recordDiagnostic(now, line)
         samples = current
         previousTime = now
         if (!panel.visible)
@@ -109,7 +135,7 @@ ActionButton {
     Connections {
         target: root.session
         function onStatistics(report) {
-            if (root.session.joined && !root.session.reconnecting)
+            if (root.connected)
                 root.updateStats(report, Date.now())
         }
         function onMediaReset() { root.samples = ({}) }

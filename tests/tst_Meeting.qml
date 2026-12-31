@@ -82,6 +82,39 @@ Item {
             compare(stub.rttChanges, [true, false, true])
         }
 
+        function test_copyDiagnostics() {
+            const view = createTemporaryObject(meeting, root)
+            const tools = findChild(view, "meetingTools")
+            const stream = {key: "guest", ssrc: 8675309, packets: 10, lost: 1, bytes: 3900, jitter: 12}
+            const report = {rtt: 45, ice: "UdpRelay", streams: [stream], secret: "password",
+                send: {codec: "H.264 / nvh264enc", loss: 16.40625, height: 720, fps: 15,
+                    kbps: 692, target: 675, encodeMs: 2, uplink: 45, viewers: 100, peakKB: 36}}
+            stub.update("stats", JSON.stringify(report))
+            stub.update("media-reset", "ice=UdpRelay cause=ice-failed connectedMs=4800")
+            stub.update("stats", '{"streams":[],"rtt":52}')
+            compare(stub.copied, "")
+            tools.click()
+            const button = findChild(tools, "copyDiagnostics")
+            verify(!!button, "Copy diagnostics button")
+            button.click()
+            const log = stub.copied
+            for (const field of ["Jitsi Native", "45", "UdpRelay", "16.4", "nvh264enc", "675", "reset", "ice-failed", "52"])
+                verify(log.includes(field), field)
+            for (const field of ["Ева", "Аня", "guest", "8675309", "password", "demo"])
+                verify(!log.includes(field), field)
+            for (let i = 0; i < 130; ++i)
+                tools.updateStats({streams: [], rtt: 70}, Date.now() + i * 1000)
+            button.click()
+            verify(!stub.copied.includes("nvh264enc"))
+            verify(stub.copied.split("\n").length <= 123)
+            stub.update("end", "")
+            verify(room.diagnostics.length > 0)
+            room.join("https://meet.example/new", "Аня", "")
+            compare(room.diagnostics.length, 2)
+            verify(room.diagnostics[0].includes("Загрузка настроек"))
+            verify(!room.diagnosticText().includes("rttMs=70"))
+        }
+
         function test_diagnosticsKeepMeetingCode() {
             stub.update("xmpp", "WebSocket")
             stub.update("meeting-code", "abcd012345")
@@ -138,6 +171,27 @@ Item {
             stub.update("stats", '{"streams":[],"rtt":120}')
             dialog.accept()
             compare(stub.saved, stub.copied)
+        }
+
+        function test_receiveLossDetails() {
+            const view = createTemporaryObject(meeting, root)
+            const tools = findChild(view, "meetingTools")
+            const audio = {key: "guest", kind: "audio", ssrc: 8675309, packets: 70, lost: 2, bytes: 3900}
+            const video = {key: "guest", kind: "camera", ssrc: 12345, packets: 900, lost: 0, bytes: 50000}
+            const report = {ice: "UdpRelay", streams: [audio, video]}
+            const now = Date.now()
+            tools.updateStats(report, now)
+            audio.packets += 34
+            audio.lost += 5
+            video.packets += 990
+            video.lost += 10
+            tools.updateStats(report, now + 1000)
+            const log = room.diagnosticText()
+            verify(log.includes("rxLoss%=12.8") && log.includes("rxLost=audio:5/39"))
+            verify(!log.includes("8675309") && !log.includes("guest"))
+            stub.update("media-reset", "")
+            tools.updateStats(report, now + 2000)
+            verify(!room.diagnostics[room.diagnostics.length - 1].includes("rxLost="))
         }
 
         function test_networkLevels() {
