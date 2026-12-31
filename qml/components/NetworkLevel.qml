@@ -42,6 +42,7 @@ Rectangle {
     }
 
     Row {
+        id: bars
         anchors.centerIn: parent
         height: 17
         spacing: 2
@@ -50,7 +51,7 @@ Rectangle {
             Rectangle {
                 required property int index
                 readonly property real fill: Math.min(1, Math.max(0, root.strength - index))
-                anchors.bottom: parent.bottom
+                anchors.bottom: bars.bottom
                 width: 3
                 height: 5 + 4 * index
                 radius: 1.5
