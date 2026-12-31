@@ -242,6 +242,23 @@ fn parse_link(link: &str) -> Result<(Url, String, String)> {
     Ok((url, room, token))
 }
 
+// A stalled connection should not block a second attempt or discard a late success.
+pub async fn retry_slow<T, F: std::future::Future<Output = Result<T>>>(
+    request: impl Fn() -> F,
+) -> Result<T> {
+    let first = request();
+    tokio::pin!(first);
+    if let Ok(result) = tokio::time::timeout(Duration::from_millis(800), &mut first).await {
+        return result;
+    }
+    let second = request();
+    tokio::pin!(second);
+    tokio::select! {
+        result = &mut first => if result.is_ok() { result } else { second.await },
+        result = &mut second => if result.is_ok() { result } else { first.await },
+    }
+}
+
 impl Instance {
     pub async fn discover(http: &Client, link: &str, account: bool) -> Result<Self> {
         let (base, room, token) = parse_link(link.trim())?;
@@ -251,14 +268,18 @@ impl Instance {
         );
         let mut config = base.join("config.js")?;
         config.query_pairs_mut().append_pair("room", &room);
-        let response = http
-            .get(config)
-            .timeout(Duration::from_secs(12))
-            .send()
+        let download = || async {
+            let response = http
+                .get(config.clone())
+                .timeout(Duration::from_secs(9))
+                .send()
+                .await
+                .map_err(|e| e.without_url())?;
+            read_body(response).await
+        };
+        let js = retry_slow(download)
             .await
-            .map_err(|e| e.without_url())
             .context("Не удалось загрузить config.js")?;
-        let js = read_body(response).await?;
         Self::from_config(base, room, token, account, &js)
     }
 
@@ -370,6 +391,53 @@ impl Instance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_success_survives_a_failed_retry() -> Result<()> {
+        let attempts = std::cell::Cell::new(0);
+        retry_slow(|| async {
+            attempts.set(attempts.get() + 1);
+            ensure!(attempts.get() == 1, "retry failed");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            Ok(())
+        })
+        .await?;
+        assert_eq!(attempts.get(), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stalled_config_is_retried_without_extra_query_parameters() -> Result<()> {
+        use tokio::{
+            io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let link = format!("http://{}/Demo?private=secret", listener.local_addr()?);
+        let http = Client::builder().no_proxy().build()?;
+        let serve = async {
+            let (_stalled, _) = listener.accept().await?;
+            let (mut second, _) = listener.accept().await?;
+            let mut lines = BufReader::new(&mut second).lines();
+            assert_eq!(
+                lines.next_line().await?.as_deref(),
+                Some("GET /config.js?room=demo HTTP/1.1")
+            );
+            while lines.next_line().await?.is_some_and(|s| !s.is_empty()) {}
+            second
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nhosts:{domain:'meet.test'}",
+                )
+                .await?;
+            Ok::<_, anyhow::Error>(())
+        };
+        let (server, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::try_join!(Instance::discover(&http, &link, false), serve)
+        })
+        .await??;
+        assert_eq!(server.jid(), "demo@conference.meet.test");
+        Ok(())
+    }
 
     #[tokio::test]
     async fn download_preserves_bytes_and_rejects_partial_responses() -> Result<()> {
