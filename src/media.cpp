@@ -1145,13 +1145,17 @@ struct ScreenPacing {
   void encoded(gint64 now, guint64 bytes) {
     const int rate = losslessRate.load();
     if (!rate) {
-      // Spread the fragments over at most one frame interval
       start = now;
       frameBytes = bytes;
       sent = 0;
-      span = std::min<gint64>(G_USEC_PER_SEC / fps.load(),
-                              bytes * 8 * G_USEC_PER_SEC /
-                                  (3 * packetRate.load()));
+      // Give a congested link two frame intervals to drain a keyframe
+      const auto limit = fps.load();
+      const auto interval = G_USEC_PER_SEC / limit;
+      const auto cost = bytes * 8 * G_USEC_PER_SEC / packetRate.load();
+      const auto intervals = limit < 30 ? 2 : 1;
+      span = std::min<gint64>(intervals * interval, intervals * cost / 3);
+      if (span > interval)
+        resume = now + span;
       return;
     }
     // Drop captures before encoding and bound the pause after a keyframe
@@ -2584,6 +2588,16 @@ static void testVideoLoss(const std::string &avcEncoder) {
 }
 
 void test_video_recovery(Events &events) {
+  ScreenPacing pacing;
+  pacing.packetRate = 675000;
+  pacing.fps = 15;
+  pacing.encoded(1000000, 8000);
+  if (pacing.span < 60000 || pacing.span > 67000)
+    throw std::runtime_error("Screen packets sent in a burst at 15 fps: " +
+                             std::to_string(pacing.span) + " us");
+  pacing.encoded(1100000, 36000);
+  if (pacing.span < 100000 || pacing.span > 134000)
+    throw std::runtime_error("Unbounded screen keyframe rate or delay");
   for (bool signedSequence : {false, true}) {
     Reports feedback;
     for (guint cycle : {0u, 1u, 2u}) {
