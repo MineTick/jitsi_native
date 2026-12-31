@@ -16,6 +16,7 @@ pub mod ffi {
         fn run_desktop() -> i32;
         fn copy_text(link: &QString);
         fn random_room() -> QString;
+        fn udp_hint_path() -> QString;
         fn save_frame(ssrc: u32) -> QString;
     }
     extern "RustQt" {
@@ -120,6 +121,7 @@ pub struct Join {
     pub mic: bool,
     pub camera: bool,
     pub relay_mode: String,
+    pub udp_hint_path: String,
     pub audio: crate::media::ffi::AudioOptions,
 }
 
@@ -174,6 +176,7 @@ impl ffi::Conference {
             mic,
             camera,
             relay_mode: std::env::var("JITSI_NATIVE_RELAY").unwrap_or_default(),
+            udp_hint_path: ffi::udp_hint_path().to_string(),
             audio: crate::media::ffi::audio_options(),
         };
         std::thread::spawn(move || {

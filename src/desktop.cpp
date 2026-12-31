@@ -83,6 +83,13 @@ QString random_room() {
   return QUuid::createUuid().toString(QUuid::WithoutBraces);
 }
 
+QString udp_hint_path() {
+  const auto dir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+  if (dir.isEmpty() || !QDir().mkpath(dir))
+    return {};
+  return dir + "/last-udp";
+}
+
 class Frames final : public QQuickImageProvider {
 public:
   Frames() : QQuickImageProvider(Image) {}

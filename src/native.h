@@ -53,6 +53,7 @@ void play_sound(rust::Slice<const uint8_t> wav, bool chat);
 int run_desktop();
 void copy_text(const QString &link);
 QString random_room();
+QString udp_hint_path();
 QString save_frame(uint32_t ssrc);
 bool save_download(rust::Str path, rust::Slice<const uint8_t> data);
 rust::String preview_image(rust::Slice<const uint8_t> data);

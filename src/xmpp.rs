@@ -402,6 +402,30 @@ enum IceRoute {
     Relay,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum UdpHint {
+    None,
+    Testing,
+    Preferred,
+    Failed,
+}
+
+fn udp_key(server: &Instance) -> String {
+    STANDARD.encode(Sha1::digest(server.origin.as_bytes()))
+}
+
+fn recent_udp(path: &str, server: &Instance) -> bool {
+    !path.is_empty()
+        && std::fs::metadata(path).is_ok_and(|file| {
+            file.len() <= 64
+                && file.modified().is_ok_and(|time| {
+                    time.elapsed()
+                        .is_ok_and(|age| age < Duration::from_secs(30 * 60))
+                })
+        })
+        && std::fs::read_to_string(path).is_ok_and(|key| key == udp_key(server))
+}
+
 impl IceRoute {
     fn for_offer(self, mode: &str, servers: &[String]) -> Self {
         match mode {
@@ -460,6 +484,7 @@ struct Room<'a> {
     tasks: tokio::task::JoinSet<Option<()>>,
     ice_servers: Vec<String>,
     route: IceRoute,
+    udp_hint: UdpHint,
     tried_udp_on_stall: bool,
     early_failures: u8,
     restart_allowed: Instant,
@@ -507,6 +532,7 @@ impl<'a> Room<'a> {
             tasks: tokio::task::JoinSet::new(),
             ice_servers: Vec::new(),
             route: IceRoute::Auto,
+            udp_hint: UdpHint::None,
             tried_udp_on_stall: false,
             early_failures: 0,
             restart_allowed: Instant::now(),
@@ -1868,6 +1894,17 @@ impl<'a> Room<'a> {
                     .filter(|n| n.has_tag_name("web-socket"))
                     .count(),
             );
+            if self.route == IceRoute::Auto
+                && !self.had_media
+                && self.early_failures == 0
+                && self.join.relay_mode.is_empty()
+                && udp_relay(&self.ice_servers).is_some()
+                && recent_udp(&self.join.udp_hint_path, self.server)
+            {
+                self.udp_hint = UdpHint::Preferred;
+                self.route = IceRoute::UdpRelay;
+                transport::video_log("ICE previous UDP recovery", 1);
+            }
             self.route = self
                 .route
                 .for_offer(&self.join.relay_mode, &self.ice_servers);
@@ -2103,11 +2140,20 @@ impl<'a> Room<'a> {
         Ok(())
     }
 
+    fn fallback_route(&self) -> Option<IceRoute> {
+        match (self.udp_hint, self.route) {
+            (UdpHint::Preferred, IceRoute::UdpRelay) => Some(IceRoute::Auto),
+            (UdpHint::Failed, IceRoute::Auto) => IceRoute::UdpRelay.next("", &self.ice_servers),
+            _ => self.route.next(&self.join.relay_mode, &self.ice_servers),
+        }
+    }
+
     fn check_setup(&mut self, now: Instant) -> Result<()> {
         self.send_pending_restart(now)?;
         if self.restarting_until.is_some_and(|time| time <= now) {
             self.media_unavailable()?;
         }
+        let fallback = self.fallback_route();
         if let Some(call) = self.call.as_mut() {
             if call.disconnected.is_some_and(|deadline| now >= deadline) {
                 return self.media_failed("disconnected-timeout");
@@ -2116,6 +2162,19 @@ impl<'a> Room<'a> {
                 call.start_checks("ICE checks by timer");
             }
             let Some(setup) = &mut call.setup else {
+                if self.udp_hint == UdpHint::Testing
+                    && self.route == IceRoute::UdpRelay
+                    && call.stable()
+                    && call.disconnected.is_none()
+                {
+                    if !ffi::save_download(
+                        &self.join.udp_hint_path,
+                        udp_key(self.server).as_bytes(),
+                    ) {
+                        transport::video_log("ICE UDP cache write failed", 1);
+                    }
+                    self.udp_hint = UdpHint::None;
+                }
                 if std::mem::take(&mut call.refresh_screen) {
                     call.peer.pin_mut().refresh_screen();
                 }
@@ -2125,7 +2184,14 @@ impl<'a> Room<'a> {
                 return Ok(());
             };
             let elapsed = now.duration_since(setup.since);
-            let no_relay = elapsed >= Duration::from_secs(8)
+            let wait = if self.udp_hint == UdpHint::Preferred {
+                Duration::from_secs(3)
+            } else if self.had_media && self.route == IceRoute::UdpRelay && fallback.is_some() {
+                Duration::from_secs(5)
+            } else {
+                Duration::from_secs(8)
+            };
+            let no_relay = elapsed >= wait
                 && self.route != IceRoute::Auto
                 && setup.acknowledged
                 && !setup.relay
@@ -2140,13 +2206,7 @@ impl<'a> Room<'a> {
                     emit(self.window, "warning", reason);
                 }
             }
-            if no_relay
-                && (self.had_media
-                    || self
-                        .route
-                        .next(&self.join.relay_mode, &self.ice_servers)
-                        .is_some())
-            {
+            if no_relay && (self.had_media || fallback.is_some()) {
                 transport::video_log("ICE allocation timeout", 1);
                 return self.media_failed("turn-timeout");
             }
@@ -2159,7 +2219,7 @@ impl<'a> Room<'a> {
             && self.call.as_ref().is_some_and(|call| {
                 call.stable() && call.disconnected.is_none() && call.bridge_id.is_some()
             })
-            && self.route.next(&self.join.relay_mode, &self.ice_servers) == Some(IceRoute::UdpRelay)
+            && self.fallback_route() == Some(IceRoute::UdpRelay)
     }
 
     fn tcp_stalled(&mut self) -> Result<()> {
@@ -2194,12 +2254,31 @@ impl<'a> Room<'a> {
             if self.early_failures > 2 {
                 None
             } else {
-                self.route
-                    .next(&self.join.relay_mode, &self.ice_servers)
+                self.fallback_route()
                     .or(call.connected_at.map(|_| self.route))
             }
         };
         let retry = call.bridge_id.as_deref().zip(next);
+        if self.udp_hint == UdpHint::Preferred && self.route == IceRoute::UdpRelay && !call.stable()
+        {
+            if recent_udp(&self.join.udp_hint_path, self.server)
+                && !ffi::save_download(&self.join.udp_hint_path, &[])
+            {
+                transport::video_log("ICE UDP cache clear failed", 1);
+            }
+            self.udp_hint = UdpHint::Failed;
+        } else if self.route == IceRoute::Auto
+            && cause == "ice-failed"
+            && call.connected_at.is_some()
+            && !call.stable()
+            && self.join.relay_mode.is_empty()
+            && retry.is_some_and(|(_, route)| route == IceRoute::UdpRelay)
+            && !self.join.udp_hint_path.is_empty()
+        {
+            self.udp_hint = UdpHint::Testing;
+        } else {
+            self.udp_hint = UdpHint::None;
+        }
         if self.had_media || retry.is_some() {
             self.renew_screen();
         }
@@ -3874,6 +3953,78 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn remember_udp_only_after_early_auto_failure_and_stable_recovery() -> Result<()> {
+        let server = meeting_server()?;
+        let path = std::env::temp_dir().join(format!("jitsi-udp-{:x}", fastrand::u128(..)));
+        let open = |server| {
+            let (tx, out) = mpsc::unbounded_channel();
+            let join = Join {
+                udp_hint_path: path.to_str().unwrap().into(),
+                ..Join::default()
+            };
+            let mut room = Room::new(&|_, _| {}, server, join, tx);
+            room.stage = Stage::Room;
+            room.ice_servers = vec![
+                "turn://user:secret@127.0.0.1:3478".into(),
+                "turns://user:secret@127.0.0.1:5349?transport=tcp".into(),
+            ];
+            (room, out)
+        };
+        let (mut room, _out) = open(&server);
+        offer_audio(&mut room)?;
+        room.media(event("connected"))?;
+        tokio::time::advance(Duration::from_secs(5)).await;
+        room.media(event("ice-failed"))?;
+        offer_audio(&mut room)?;
+        assert_eq!(room.route, IceRoute::UdpRelay);
+        room.media(event("connected"))?;
+        tokio::time::advance(Duration::from_secs(6)).await;
+        room.check_setup(Instant::now())?;
+        assert!(!path.exists());
+        tokio::time::advance(Duration::from_secs(5)).await;
+        room.check_setup(Instant::now())?;
+        let (window, warnings) = observe(&["warning"]);
+        let (mut again, _out) = open(&server);
+        again.window = &window;
+        offer_audio(&mut again)?;
+        assert_eq!(again.route, IceRoute::UdpRelay);
+        assert!(warnings.try_recv().is_err());
+        let saved = std::fs::read_to_string(&path)?;
+        assert!(!saved.contains("secret") && !saved.contains("meet.test"));
+        let mut other = meeting_server()?;
+        other.origin.push_str(":8443");
+        for (host, mode, udp, expected) in [
+            (&other, "", true, IceRoute::Auto),
+            (&server, "1", true, IceRoute::Relay),
+            (&server, "", false, IceRoute::Auto),
+        ] {
+            let (mut fresh, _out) = open(host);
+            fresh.join.relay_mode = mode.into();
+            if !udp {
+                fresh.ice_servers.remove(0);
+            }
+            offer_audio(&mut fresh)?;
+            assert_eq!(fresh.route, expected);
+        }
+        again.media(event("ice-failed"))?;
+        assert_eq!(again.route, IceRoute::Auto);
+        offer_audio(&mut again)?;
+        again.media(event("ice-failed"))?;
+        assert_eq!(again.route, IceRoute::Relay);
+        let (mut retry, _out) = open(&server);
+        offer_audio(&mut retry)?;
+        assert_eq!(retry.route, IceRoute::Auto);
+        std::fs::write(&path, saved)?;
+        std::fs::File::options()
+            .write(true)
+            .open(&path)?
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(31 * 60))?;
+        assert!(!recent_udp(path.to_str().unwrap(), &server));
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn rejoin_keeps_only_a_working_udp_route_without_credentials() -> Result<()> {
         let server = meeting_server()?;
         for (seconds, expected) in [(4, IceRoute::Auto), (10, IceRoute::UdpRelay)] {
@@ -4118,18 +4269,35 @@ mod tests {
         let server = meeting_server()?;
         let (mut room, _out) = joined(&server);
         room.join.relay_mode = "1".into();
-        room.ice_servers = vec![
-            "turns://u:p@127.0.0.1:5349?transport=tcp".into(),
-            "turn://u:p@127.0.0.1:3478".into(),
-        ];
-        for route in [IceRoute::Relay, IceRoute::UdpRelay, IceRoute::Relay] {
+        fail_routes(&mut room, IceRoute::Relay).await
+    }
+
+    #[test]
+    fn stalled_udp_recovery_moves_to_tls_only_if_available() -> Result<()> {
+        let server = meeting_server()?;
+        for (tls, allocated) in [(false, false), (true, false), (true, true)] {
+            let (mut room, _out) = joined(&server);
+            room.had_media = true;
+            room.route = IceRoute::UdpRelay;
+            room.ice_servers = vec!["turn://u:p@127.0.0.1:3478".into()];
+            if tls {
+                room.ice_servers
+                    .push("turns://u:p@127.0.0.1:5349?transport=tcp".into());
+            }
             offer_audio(&mut room)?;
-            assert_eq!(room.route, route);
-            room.media(event("connected"))?;
-            tokio::time::advance(Duration::from_secs(5)).await;
-            room.media(event("ice-failed"))?;
+            assert_eq!(room.route, IceRoute::UdpRelay);
+            let setup = room.call.as_mut().unwrap().setup.as_mut().unwrap();
+            setup.acknowledged = true;
+            setup.relay = allocated;
+            room.check_setup(after(4))?;
+            assert!(room.call.is_some());
+            room.check_setup(after(5))?;
+            assert_eq!(room.call.is_none(), tls && !allocated);
+            if tls && !allocated {
+                assert_eq!(room.route, IceRoute::Relay);
+                assert!(!room.link_lost);
+            }
         }
-        assert!(room.link_lost && room.pending_restart.is_none());
         Ok(())
     }
 
