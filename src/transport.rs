@@ -43,18 +43,26 @@ pub async fn run(
     out: mpsc::UnboundedReceiver<Packet>,
     incoming: mpsc::Sender<Utf8Bytes>,
 ) -> Result<()> {
-    let mut request = server.websocket.as_str().into_client_request()?;
-    request
-        .headers_mut()
-        .insert("Origin", server.origin.parse()?);
-    request
-        .headers_mut()
-        .insert("Sec-WebSocket-Protocol", "xmpp".parse()?);
     let config = WebSocketConfig::default()
         .max_frame_size(Some(2_097_152))
         .max_message_size(Some(2_097_152));
-    let connect = connect_async_with_config(request, Some(config), true);
-    let Ok(Ok((socket, _))) = timeout(Duration::from_secs(5), connect).await else {
+    let handshake = || async {
+        let mut request = server.websocket.as_str().into_client_request()?;
+        request
+            .headers_mut()
+            .insert("Origin", server.origin.parse()?);
+        request
+            .headers_mut()
+            .insert("Sec-WebSocket-Protocol", "xmpp".parse()?);
+        Ok::<_, anyhow::Error>(connect_async_with_config(request, Some(config), true).await?)
+    };
+    let connection = if server.token.is_empty() {
+        timeout(Duration::from_secs(3), crate::config::retry_slow(handshake)).await
+    } else {
+        // Never race requests carrying a JWT
+        timeout(Duration::from_secs(5), handshake()).await
+    };
+    let Ok(Ok((socket, _))) = connection else {
         return bosh(server, http, out, incoming)
             .await
             .context("Не удалось подключиться через WebSocket и BOSH");
@@ -561,6 +569,55 @@ async fn sync_bridge<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
 mod tests {
     use super::*;
     use tokio_tungstenite::tungstenite::protocol::Role;
+
+    #[tokio::test]
+    async fn stalled_websocket_can_recover_before_bosh() -> Result<()> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let server = Instance::from_config(
+            format!("http://{}/", listener.local_addr()?).parse()?,
+            "room".into(),
+            String::new(),
+            false,
+            "hosts:{domain:'meet.test'}",
+        )?;
+        let (tx, out) = mpsc::unbounded_channel();
+        let (incoming, _rx) = mpsc::channel(1);
+        let http = Client::builder().no_proxy().build()?;
+        tx.send(Packet::Open)?;
+        tx.send(Packet::Close)?;
+        let exchange = async {
+            let (_stalled, _) = listener.accept().await?;
+            let (socket, _) = listener.accept().await?;
+            let mut socket = tokio_tungstenite::accept_hdr_async(
+                socket,
+                |_: &_, mut reply: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                    reply
+                        .headers_mut()
+                        .insert("Sec-WebSocket-Protocol", "xmpp".parse().unwrap());
+                    Ok(reply)
+                },
+            )
+            .await?;
+            assert!(socket
+                .next()
+                .await
+                .unwrap()?
+                .to_text()?
+                .starts_with("<open "));
+            assert!(socket
+                .next()
+                .await
+                .unwrap()?
+                .to_text()?
+                .starts_with("<close "));
+            Ok::<_, anyhow::Error>(())
+        };
+        timeout(Duration::from_millis(1800), async {
+            tokio::try_join!(run(&server, &http, out, incoming), exchange)
+        })
+        .await??;
+        Ok(())
+    }
 
     #[tokio::test(start_paused = true)]
     async fn xmpp_flushes_isolated_frames_and_preserves_bursts_on_close() -> Result<()> {
