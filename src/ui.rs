@@ -46,6 +46,10 @@ pub mod ffi {
         #[qinvokable]
         fn copy_link(self: &Conference, link: &QString);
         #[qinvokable]
+        fn copy_diagnostics(self: &Conference, text: &QString);
+        #[qinvokable]
+        fn save_diagnostics(self: &Conference, location: &QString, text: &QString) -> bool;
+        #[qinvokable]
         fn audio_devices(self: &Conference);
         #[qinvokable]
         fn restart_output(self: &Conference);
@@ -134,6 +138,29 @@ pub type Window = dyn Fn(&'static str, String);
 
 pub fn emit(window: &Window, kind: &'static str, data: impl Into<String>) {
     window(kind, data.into());
+}
+
+fn save_log(location: &str, text: &str) -> bool {
+    let path = url::Url::parse(location)
+        .ok()
+        .filter(|url| url.scheme() == "file")
+        .and_then(|url| url.to_file_path().ok());
+    path.as_ref()
+        .and_then(|p| p.to_str())
+        .is_some_and(|p| crate::media::ffi::save_download(p, text.as_bytes()))
+}
+
+#[test]
+fn log_file_is_local_and_utf8() -> std::io::Result<()> {
+    let path = std::env::temp_dir().join(format!("Jitsi лог {}.txt", fastrand::u128(..)));
+    let url = url::Url::from_file_path(&path).unwrap();
+    let text = "Jitsi Native\nСоединение · 45 мс";
+    assert!(!save_log(&format!("https://localhost{}", url.path()), text));
+    assert!(save_log(url.as_str(), text));
+    let saved = std::fs::read_to_string(&path)?;
+    std::fs::remove_file(path)?;
+    assert_eq!(saved, text);
+    Ok(())
 }
 
 impl ffi::Conference {
@@ -278,6 +305,14 @@ impl ffi::Conference {
         if !safe.to_string().is_empty() {
             ffi::copy_text(&safe);
         }
+    }
+
+    fn copy_diagnostics(&self, text: &QString) {
+        ffi::copy_text(text);
+    }
+
+    fn save_diagnostics(&self, location: &QString, text: &QString) -> bool {
+        save_log(&location.to_string(), &text.to_string())
     }
 
     fn restart_output(&self) {
