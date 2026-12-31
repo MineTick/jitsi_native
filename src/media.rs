@@ -36,6 +36,8 @@ pub mod ffi {
         fn test_feedback(self: Pin<&mut Media>) -> Result<()>;
         #[allow(dead_code)]
         fn test_video_recovery(events: &mut Events) -> Result<()>;
+        #[allow(dead_code)]
+        fn test_echo_alignment() -> Result<()>;
         fn play_sound(wav: &[u8], chat: bool);
         fn save_download(path: &str, data: &[u8]) -> bool;
         fn preview_image(data: &[u8]) -> String;
@@ -214,6 +216,12 @@ mod tests {
             calls.push(media);
         }
         Ok(())
+    }
+
+    #[test]
+    fn microphone_echo_alignment() -> Result<()> {
+        ffi::init_gst();
+        Ok(ffi::test_echo_alignment()?)
     }
 
     #[test]

@@ -5,6 +5,7 @@
 
 struct Events;
 void test_video_recovery(Events &events);
+void test_echo_alignment();
 struct AudioChange;
 struct AudioOptions;
 struct MediaData;

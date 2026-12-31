@@ -3026,6 +3026,35 @@ void Media::test_sources(bool network, uint32_t audio_ssrc,
 #endif
 }
 
+void test_echo_alignment() {
+  auto echo = std::make_unique<Echo>();
+  g_autoptr(GRand) random = g_rand_new_with_seed(47);
+  constexpr int frame = 960;
+  constexpr auto bytes = frame * sizeof(gint16);
+  std::vector<gint16> speaker(200 * frame);
+  for (auto &sample : speaker)
+    sample = g_rand_int_range(random, -8000, 8000);
+  for (int i = 0; i < 200; ++i) {
+    const auto *now = speaker.data() + i * frame;
+    g_autoptr(GstBuffer) output = gst_buffer_new_memdup(now, bytes);
+    echo->record(output);
+    if (i < 102)
+      continue;
+    // A one-frame clock correction must preserve WebRTC's fine alignment.
+    const int lag = i < 150 ? 101 : 100;
+    GstPadProbeInfo info{};
+    GST_PAD_PROBE_INFO_DATA(&info) =
+        gst_buffer_new_memdup(now - lag * frame - frame / 2, bytes);
+    const auto result = echo->reference(&info);
+    g_autoptr(GstBuffer) ref = GST_PAD_PROBE_INFO_BUFFER(&info);
+    if (result != GST_PAD_PROBE_OK ||
+        ((i == 149 || i == 199) &&
+         gst_buffer_memcmp(ref, 0, now - (lag - 4) * frame, bytes)))
+      throw std::runtime_error("Echo reference drift at block " +
+                               std::to_string(i));
+  }
+}
+
 void Media::test_echo(bool stereo, bool burst) {
   g_autoptr(GstPlugin) plugin =
       gst_registry_find_plugin(gst_registry_get(), "webrtcdsp");
