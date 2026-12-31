@@ -37,17 +37,13 @@ class Echo {
     return result;
   }
 
-  void match() {
-    constexpr int n = 2 * bins;
+  int findLag(int n, float &best) const {
     const auto start = mic.end() - n;
     const auto energy = std::inner_product(start, mic.end(), start, 0.f);
     // Dither and the decaying DC estimate must not reset the delay in silence
-    constexpr float floor = 16 * 16 * n;
-    if (energy < floor) {
-      candidate = -1;
-      return;
-    }
-    float best = 0.6f * 0.6f;
+    const float floor = 16 * 16 * n;
+    if (energy < floor)
+      return -1;
     int lag = -1;
     double power = std::inner_product(search.end() - n, search.end(),
                                       search.end() - n, 0.);
@@ -63,6 +59,12 @@ class Echo {
         lag = i;
       }
     }
+    return lag;
+  }
+
+  void match() {
+    float best = 0.6f * 0.6f;
+    const int lag = findLag(2 * bins, best);
     if (lag >= 0) {
       const auto p = search.end() - mic.size() - lag;
       const auto dot = std::inner_product(mic.begin(), mic.end(), p, 0.f);
@@ -83,6 +85,13 @@ class Echo {
       // A brief drop in correlation can leak one block of a continuing echo
       if (stable && consecutive && best > 0.5f)
         target = std::min(target, gain + 0.1f);
+    }
+    // A delay jump splits the window, so recheck the newest frame
+    // without the first six bins while the DC estimate settles
+    if (gain < 0.1f && target > gain) {
+      float recent = 0.45f;
+      if (best > 0.5f || findLag(bins - 6, recent) >= 0)
+        target = std::min(target, gain + 0.02f);
     }
     candidate = lag;
   }
