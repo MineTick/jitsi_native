@@ -1,4 +1,6 @@
 import QtQuick
+import QtQuick.Dialogs as Dialogs
+import QtCore
 import "components"
 
 Item {
@@ -16,6 +18,7 @@ Item {
     property string status
     property string room
     property double joinedAt: 0
+    property double joinStartedAt: 0
     property double meetingStartedAt: 0
     property bool filesReady: false
     property bool fileBusy: false
@@ -27,6 +30,9 @@ Item {
     property bool hand: false
     property var aliases: ({})
     property var codec: ({})
+    property var diagnostics: []
+    property string xmppTransport
+    property string meetingCode
     readonly property int soloCount: {
         let count = 0
         for (let i = 0; i < tiles.count; ++i)
@@ -42,6 +48,10 @@ Item {
                 ++n
         return n
     }
+    onPeopleChanged: {
+        if (joined)
+            recordDiagnostic(Date.now(), "participants=" + people)
+    }
     property int serial
     readonly property ListModel tiles: ListModel {}
     readonly property ListModel messages: ListModel {
@@ -55,6 +65,50 @@ Item {
     signal mark(string key, string sender, real px, real py, bool pin)
     signal statistics(var report)
     signal mediaReset()
+
+    function recordDiagnostic(now, line) {
+        if (joinStartedAt)
+            diagnostics = diagnostics.slice(-119).concat((Math.max(0, now - joinStartedAt) / 1000).toFixed(1) + "s " + line)
+    }
+
+    function diagnosticText() {
+        let header = "Jitsi Native " + Qt.application.version + " " + Qt.platform.os
+        if (xmppTransport)
+            header += " xmpp=" + xmppTransport
+        if (meetingCode)
+            header += " meeting=" + meetingCode
+        return header + "\n" + diagnostics.join("\n")
+    }
+
+    function copyDiagnostics() {
+        backend.copy_diagnostics(diagnosticText())
+        notice(qsTr("Лог связи скопирован"))
+    }
+
+    function saveDiagnostics() {
+        logFile.snapshot = diagnosticText()
+        logFile.selectedFile = StandardPaths.writableLocation(StandardPaths.DownloadLocation)
+            + "/Jitsi-" + Qt.formatDateTime(new Date(), "yyyyMMdd-hhmmss") + ".txt"
+        logFile.open()
+    }
+
+    Dialogs.FileDialog {
+        id: logFile
+        objectName: "diagnosticsFile"
+        property string snapshot
+        parentWindow: root.Window.window
+        title: qsTr("Сохранить лог связи")
+        fileMode: Dialogs.FileDialog.SaveFile
+        defaultSuffix: "txt"
+        onAccepted: {
+            if (root.backend.save_diagnostics(selectedFile.toString(), snapshot))
+                root.notice(qsTr("Лог связи сохранён"))
+            else
+                root.warning(qsTr("Не удалось сохранить лог связи"))
+            snapshot = ""
+        }
+        onRejected: snapshot = ""
+    }
 
     function displayName(key, fallback) {
         return (key && aliases[key.split("/")[0]]) || fallback || ""
@@ -207,8 +261,13 @@ Item {
     }
 
     function join(link, name, password, credentials) {
+        diagnostics = []
+        xmppTransport = ""
+        meetingCode = ""
+        joinStartedAt = Date.now()
         busy = true
         status = qsTr("Загрузка настроек...")
+        recordDiagnostic(joinStartedAt, "status=" + status)
         nickname = name.trim() || qsTr("Гость")
         invitation = book.clean(link)
         tiles.append({key: "local", name: nickname, mic, camera, frame: "", screen: false,
@@ -294,7 +353,10 @@ Item {
         target: root.backend
         function onUpdate(kind, data) {
             switch (kind) {
-            case "status": root.status = data; break
+            case "status":
+                root.status = data
+                root.recordDiagnostic(Date.now(), "status=" + data)
+                break
             case "warning": root.warning(data); break
             case "snapshot": root.notice(qsTr("Кадр сохранён · %1").arg(data)); break
             case "codec": root.codec = JSON.parse(data); break
@@ -331,12 +393,15 @@ Item {
                 root.status = qsTr("Нет связи")
                 // Fall through to hide stale frames until the roster returns
             case "media-reset":
+                root.recordDiagnostic(Date.now(), "reset " + (root.reconnecting ? "reconnect" : data))
                 root.codec = ({})
                 root.mediaReset()
                 for (let i = 0; i < root.tiles.count; ++i)
                     root.tiles.set(i, {frame: "", level: 0, rttTime: 0, networkTime: 0})
                 break
             case "rejoined": {
+                root.meetingCode = ""
+                root.meetingStartedAt = 0
                 const current = new Set(JSON.parse(data))
                 for (let i = root.tiles.count - 1; i > 0; --i) {
                     const key = root.tiles.get(i).key
@@ -352,16 +417,29 @@ Item {
             case "joined":
                 root.room = data
                 root.joinedAt = Date.now()
+                if (!root.joinStartedAt)
+                    root.joinStartedAt = root.joinedAt
                 const height = Number(root.book.settings.value("screenHeight", 0))
                 root.screenHeight = [360, 720, 900, 1080].includes(height) ? height : 0
                 if (root.screenHeight && root.backend.quality)
                     root.backend.quality(root.screenHeight)
                 root.joined = true
+                root.recordDiagnostic(root.joinedAt, "joined participants=" + root.people
+                    + " joinMs=" + Math.max(0, root.joinedAt - root.joinStartedAt))
+                break
+            case "xmpp":
+                root.xmppTransport = data
+                break
+            case "meeting-code":
+                root.meetingCode = data
                 break
             case "meeting-start": {
                 const start = Number(data)
-                if (root.joined && start > 0 && start <= Date.now())
+                const now = Date.now()
+                if (root.joined && start > 0 && start <= now) {
                     root.meetingStartedAt = start
+                    root.recordDiagnostic(now, "serverAgeS=" + Math.floor((now - start) / 1000))
+                }
                 break
             }
             case "devices": {
@@ -372,6 +450,8 @@ Item {
                 break
             }
             case "share":
+                if (data === "on" || data === "off")
+                    root.recordDiagnostic(Date.now(), "screen " + data)
                 root.sharing = data
                 if (data === "on" && root.find("desktop") < 0)
                     root.videoTile("desktop", root.nickname, true)
@@ -430,6 +510,11 @@ Item {
             }
             case "reaction": root.reaction(JSON.parse(data)); break
             case "end":
+                if (root.joined)
+                    root.recordDiagnostic(Date.now(), data ? "disconnected" : "left")
+                else
+                    root.recordDiagnostic(Date.now(), data ? "join-failed" : "join-cancelled")
+                root.joinStartedAt = 0
                 silence.stop()
                 root.mediaReset()
                 root.moderator = false

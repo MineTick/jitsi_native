@@ -74,6 +74,25 @@ Item {
             compare(stub.rttChanges, [true, false, true])
         }
 
+        function test_diagnosticsKeepMeetingCode() {
+            stub.update("xmpp", "WebSocket")
+            stub.update("meeting-code", "abcd012345")
+            for (let i = 0; i < 125; ++i)
+                room.recordDiagnostic(Date.now(), "sample")
+            verify(room.diagnosticText().includes("xmpp=WebSocket"))
+            verify(room.diagnosticText().includes("meeting=abcd012345"))
+            stub.update("reconnecting", "1")
+            stub.update("rejoined", "[]")
+            stub.update("xmpp", "BOSH")
+            stub.update("meeting-code", "9876543210")
+            stub.update("end", "")
+            verify(room.diagnosticText().includes("xmpp=BOSH"))
+            verify(room.diagnosticText().includes("meeting=9876543210"))
+            room.join("https://meet.example/new", "Аня", "")
+            verify(!room.diagnosticText().includes("9876543210"))
+            verify(!room.diagnosticText().includes("BOSH"))
+        }
+
         function test_networkLevels() {
             const view = createTemporaryObject(meeting, root)
             const guest = findChild(view, "tile-guest")
@@ -234,6 +253,7 @@ Item {
             verify(time.text.includes("с входа"))
             stub.update("meeting-start", "NaN")
             stub.update("meeting-start", String(Date.now() + 60000))
+            verify(!room.diagnosticText().includes("serverAgeS="))
             verify(time.text.includes("с входа"))
             stub.update("meeting-start", String(time.now - 90061000))
             compare(time.text, "25:01:01")
