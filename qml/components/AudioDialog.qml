@@ -143,9 +143,9 @@ PanelDialog {
         id: settings
         parent: viewport.contentItem
         width: parent.width
-        spacing: root.compact ? 4 : 10
+        spacing: root.compact ? 2 : 8
         Label {
-            text: qsTr("Настройки звука")
+            text: qsTr("Настройки звонка")
             font.pixelSize: 23
             font.weight: Font.DemiBold
             color: "#fafaff"
@@ -153,7 +153,7 @@ PanelDialog {
         RowLayout {
             Layout.fillWidth: true
             ActionButton {
-                text: qsTr("Устройства")
+                text: qsTr("Основные")
                 flat: root.sending
                 Layout.fillWidth: true
                 onClicked: root.sending = false
@@ -237,10 +237,17 @@ PanelDialog {
             objectName: "chatSounds"
             text: qsTr("Звук новых сообщений в чате")
         }
+        AnimatedSwitch {
+            id: keepScreenOn
+            visible: !root.sending
+            objectName: "keepScreenOn"
+            text: qsTr("Не гасить экран во время звонка")
+            checked: root.session.book.keepScreenOn
+        }
         RowLayout {
             spacing: 8
             Layout.fillWidth: true
-            Layout.topMargin: 10
+            Layout.topMargin: root.compact ? 2 : 10
             ActionButton {
                 flat: true
                 text: qsTr("Обновить")
@@ -268,8 +275,10 @@ PanelDialog {
                         Object.keys(features).filter(key => features[key]))
                     if (error)
                         root.session.warning(error)
-                    else
+                    else {
+                        root.session.book.keepScreenOn = keepScreenOn.checked
                         root.accept()
+                    }
                 }
             }
         }

@@ -58,7 +58,7 @@ Row {
         objectName: "audioSettings"
         iconName: "settings"
         iconSize: 22
-        text: qsTr("Настройки звука")
+        text: qsTr("Настройки звонка")
         backgroundColor: hovered ? "#525252" : "#292929"
         onClicked: settings.active = true
     }

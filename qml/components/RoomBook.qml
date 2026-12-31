@@ -5,9 +5,11 @@ QtObject {
     id: root
     required property var backend
     property url storage: StandardPaths.writableLocation(StandardPaths.GenericConfigLocation) + "/jitsi-native/rooms.ini"
+    property alias keepScreenOn: store.keepScreenOn
     readonly property Settings settings: Settings {
         id: store
         location: root.storage
+        property bool keepScreenOn: true
     }
     property var links: []
     property string lastName

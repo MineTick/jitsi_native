@@ -42,6 +42,7 @@ Item {
         return count
     }
     readonly property RoomBook book: RoomBook { backend: root.backend }
+    readonly property bool inhibitDisplay: joined && book.keepScreenOn
     readonly property int people: {
         let n = 0
         for (let i = 0; i < tiles.count; ++i)

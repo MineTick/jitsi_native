@@ -16,6 +16,7 @@ TestCase {
         property string speaker: ""
         property bool sounds: true
         property bool chatSounds: true
+        property bool keepScreenOn: true
         property int saves: 0
         property int bitrate: 96000
         property bool stereo: false
@@ -52,11 +53,11 @@ TestCase {
 
     Component {
         id: panel
-        AudioDialog { session: ({backend: stub, joined: false, warning: message => root.warning = message}) }
+        AudioDialog { session: ({backend: stub, book: stub, joined: false, warning: message => root.warning = message}) }
     }
 
     function test_shortWindow() {
-        const dialog = createTemporaryObject(panel, root, {session: {backend: stub, joined: true}})
+        const dialog = createTemporaryObject(panel, root, {session: {backend: stub, book: stub, joined: true}})
         verify(!!dialog, "Component exists")
         tryCompare(dialog, "opened", true)
         const save = findChild(dialog, "saveAudio")
@@ -123,7 +124,9 @@ TestCase {
     function test_failedSave() {
         const dialog = createTemporaryObject(panel, this)
         stub.failure = "Не удалось записать настройки"
+        findChild(dialog, "keepScreenOn").click()
         findChild(dialog, "saveAudio").click()
+        verify(stub.keepScreenOn)
         compare(root.warning, stub.failure)
         stub.failure = ""
         verify(dialog.visible)
@@ -169,7 +172,9 @@ TestCase {
         compare(speaker.currentValue, "disconnected")
         verify(speaker.currentText.includes("Недоступно"))
         speaker.currentIndex = 0
+        findChild(dialog, "keepScreenOn").click()
         dialog.reject()
+        verify(stub.keepScreenOn)
         compare(stub.saves, before)
         compare(stub.speaker, "disconnected")
     }

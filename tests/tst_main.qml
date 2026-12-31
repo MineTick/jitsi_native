@@ -9,6 +9,7 @@ Item {
 
     QtObject {
         id: stub
+        property bool inhibit_display
         property string copied
         function copy_diagnostics(text) { copied = text }
         signal update(string kind, string data)
@@ -48,8 +49,12 @@ Item {
             verify(!!save && !save.visible)
             stub.update("joined", "demo")
             tryCompare(win, "meetingProgress", 1)
+            const tools = findChild(win.contentItem, "meetingTools")
+            verify(!!tools)
+            compare(stub.inhibit_display, tools.session.book.keepScreenOn)
             stub.update("status", "В комнате")
             stub.update("end", "")
+            verify(!stub.inhibit_display)
             tryCompare(win, "meetingProgress", 0)
             verify(copy.visible && copy.enabled)
             verify(save.visible && save.enabled)

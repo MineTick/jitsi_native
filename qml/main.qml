@@ -17,6 +17,12 @@ ClientWindow {
 
     Behavior on meetingProgress { Tween {} }
 
+    Binding {
+        target: root.backend
+        property: "inhibit_display"
+        value: callState.inhibitDisplay
+    }
+
     Session {
         id: callState
         backend: root.backend
