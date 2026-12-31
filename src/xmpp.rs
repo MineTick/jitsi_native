@@ -418,14 +418,15 @@ impl IceRoute {
     fn next(self, mode: &str, servers: &[String]) -> Option<Self> {
         let preferred = relay(servers).ok()?;
         match self {
-            Self::Auto | Self::Relay
-                if (self == Self::Auto || mode == "1")
-                    && udp_relay(servers).is_some_and(|udp| udp != preferred) =>
+            Self::Auto if udp_relay(servers).is_some() => Some(Self::UdpRelay),
+            Self::Relay
+                if mode == "1" && udp_relay(servers).is_some_and(|udp| udp != preferred) =>
             {
                 Some(Self::UdpRelay)
             }
             Self::UdpRelay if udp_relay(servers) == Some(preferred) => None,
             Self::Auto | Self::UdpRelay => Some(Self::Relay),
+            Self::Relay if mode.is_empty() => Some(Self::Auto),
             Self::Relay => None,
         }
     }
@@ -543,7 +544,8 @@ impl<'a> Room<'a> {
         let resume_relay = self.route != IceRoute::Auto
             && match &self.call {
                 Some(call) => call.stable() && call.disconnected.is_none(),
-                None => self.reconnecting && self.had_media,
+                // Skip failed UDP routes after exhausting the restart budget
+                None => self.had_media && (self.reconnecting || self.early_failures >= 3),
             };
         if let Some(call) = self.call.take() {
             if resume_relay {
@@ -3860,13 +3862,48 @@ mod tests {
         Ok(())
     }
 
+    async fn fail_routes(room: &mut Room<'_>, first: IceRoute) -> Result<()> {
+        room.ice_servers = vec![
+            "turn://u:p@127.0.0.1:3478".into(),
+            "turns://u:p@127.0.0.1:5349?transport=tcp".into(),
+        ];
+        for route in [first, IceRoute::UdpRelay, IceRoute::Relay] {
+            offer_audio(room)?;
+            assert_eq!(room.route, route);
+            room.media(event("connected"))?;
+            tokio::time::advance(Duration::from_secs(5)).await;
+            room.media(event("ice-failed"))?;
+        }
+        assert!(room.link_lost && room.pending_restart.is_none());
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rejoin_after_early_failures_skips_the_failed_route_cycle() -> Result<()> {
+        let server = meeting_server()?;
+        let (mut room, _out) = joined(&server);
+        fail_routes(&mut room, IceRoute::Auto).await?;
+        let (tx, _out) = mpsc::unbounded_channel();
+        room.reconnect(tx, 1);
+        assert!(room.ice_servers.is_empty());
+        room.ice_servers = vec!["turns://fresh:p@127.0.0.1:5349?transport=tcp".into()];
+        offer_audio(&mut room)?;
+        assert_eq!(room.route, IceRoute::Relay);
+        room.media(event("connected"))?;
+        tokio::time::advance(Duration::from_secs(5)).await;
+        room.media(event("ice-failed"))?;
+        assert_eq!(room.route, IceRoute::Auto);
+        assert!(room.restarting_until.is_some());
+        Ok(())
+    }
+
     #[tokio::test(start_paused = true)]
     async fn early_ice_failure_moves_on_but_stable_calls_keep_their_route() -> Result<()> {
         let server = meeting_server()?;
         for (route, seconds, expected) in [
             (IceRoute::Auto, 4, IceRoute::UdpRelay),
             (IceRoute::UdpRelay, 4, IceRoute::Relay),
-            (IceRoute::Relay, 4, IceRoute::Relay),
+            (IceRoute::Relay, 4, IceRoute::Auto),
             (IceRoute::Auto, 10, IceRoute::Auto),
         ] {
             let (mut room, _out) = incoming_call(&server)?;
@@ -4029,6 +4066,7 @@ mod tests {
         assert_eq!(Relay.next("1", &servers[1..]), None);
         assert_eq!(Relay.for_offer("udp", &servers), Relay);
         assert_eq!(Auto.for_offer("udp", &servers[..1]), Relay);
+        assert_eq!(Auto.next("", &servers[1..]), Some(UdpRelay));
         assert_eq!(UdpRelay.next("udp", &servers[1..]), None);
         assert_eq!(UdpRelay.for_offer("", &servers[..1]), Auto);
         assert_eq!(Relay.for_offer("", &[]), Auto);
