@@ -1306,8 +1306,14 @@ impl<'a> Room<'a> {
                         })
                         .and_then(|f| tag(f, "value"))
                 };
-                if let Some(id) = field("muc#roominfo_meetingId") {
+                if let Some(id) = field("muc#roominfo_meetingId").filter(|s| !s.is_empty()) {
                     self.file_meeting(id);
+                    let mut code = String::new();
+                    for byte in &Sha1::digest(id)[..5] {
+                        use std::fmt::Write;
+                        write!(code, "{byte:02x}")?;
+                    }
+                    emit(self.window, "meeting-code", code);
                 }
                 let start = field("muc#roominfo_created_timestamp")
                     .and_then(|v| v.trim().parse::<u64>().ok());
@@ -1480,6 +1486,8 @@ impl<'a> Room<'a> {
                     emit(self.window, "joined", &self.server.room);
                     emit(self.window, "sound", "joined");
                 }
+                let bosh = n.parent_element().is_some_and(|p| p.has_tag_name("body"));
+                emit(self.window, "xmpp", if bosh { "BOSH" } else { "WebSocket" });
                 self.status("В комнате");
                 // Prosody starts the clock at the second occupant
                 self.check_time_on_first_peer = self.users.is_empty();
@@ -3448,6 +3456,45 @@ mod tests {
         assert!(tag(xml.root_element(), "file-sharing")
             .unwrap()
             .contains("a & b.png"));
+        Ok(())
+    }
+
+    #[test]
+    fn meeting_diagnostics_identify_the_session_across_transports() -> Result<()> {
+        let server = meeting_server()?;
+        let (window, updates) = observe(&["xmpp", "meeting-code"]);
+        let mut codes = Vec::new();
+        for (transport, meeting) in [
+            ("WebSocket", "first-private-id"),
+            ("BOSH", "first-private-id"),
+            ("WebSocket", "second-private-id"),
+        ] {
+            let (mut room, _out) = joining(&server, &window);
+            let jid = server.jid();
+            let own = format!("<presence from='{jid}/{}'/>", room.endpoint);
+            if transport == "BOSH" {
+                room.receive(&format!(
+                    "<body xmlns='http://jabber.org/protocol/httpbind'>{own}</body>"
+                ))?;
+            } else {
+                room.receive(&own)?;
+            }
+            assert_eq!(updates.try_recv()?, transport);
+            let response = |from: &str| {
+                format!(
+                "<iq type='result' id='room-info' from='{from}'><query xmlns='{DISCO_INFO}'>
+                <x xmlns='jabber:x:data'><field var='muc#roominfo_meetingId'><value>{meeting}</value></field></x></query></iq>")
+            };
+            room.receive(&response(&format!("{jid}/guest")))?;
+            assert!(updates.try_recv().is_err());
+            room.receive(&response(&jid))?;
+            let code = updates.try_recv()?;
+            assert_eq!(code.len(), 10);
+            assert!(code.bytes().all(|c| c.is_ascii_hexdigit()));
+            codes.push(code);
+        }
+        assert_eq!(codes[0], codes[1]);
+        assert_ne!(codes[0], codes[2]);
         Ok(())
     }
 
