@@ -1263,7 +1263,7 @@ struct Uplink {
   GstClockTime nextKey = GST_CLOCK_TIME_NONE;
   gint64 encodeUs = 0;
   guint frames = 0;
-  guint64 bytes = 0;
+  guint64 bytes = 0, peakBytes = 0;
   int height = 0;
 
   void receive(GstBuffer *buffer) {
@@ -1344,6 +1344,7 @@ void monitorEncoder(GstElement *encoder, Uplink *up, GstElement *wire) {
           } else {
             const auto bytes = gst_buffer_get_size(buffer);
             up->pacing.encoded(now, bytes);
+            up->peakBytes = std::max<guint64>(up->peakBytes, bytes);
             up->bytes += bytes;
             up->frames++;
             if (!up->starts.empty()) {
@@ -2171,14 +2172,19 @@ void Media::stats() {
                      {"height", up.height},
                      {"fps", qRound(up.frames / seconds)},
                      {"kbps", qRound(up.bytes * 0.008 / seconds)},
+                     {"peakKB", qRound(up.peakBytes / 1000.0)},
+                     {"uplink", d->uplink},
+                     {"viewers", d->viewers},
                      {"target", d->screen.target(d->h264, d->percent) / 1000}};
     if (up.frames)
       send["encodeMs"] = qRound(up.encodeUs / (1000.0 * up.frames));
-    if (d->lastLoss >= 0)
+    if (d->lastLoss >= 0) {
       send["loss"] = d->lastLoss * 100.0 / 256;
+      send["lossAge"] = up.screen.age;
+    }
     if (up.height)
       snapshot["send"] = send;
-    up.frames = up.bytes = up.encodeUs = 0;
+    up.frames = up.bytes = up.peakBytes = up.encodeUs = 0;
     d->sampleTime = now;
   }
   auto report = [](GstPromise *promise, gpointer user) {
@@ -3331,7 +3337,8 @@ void Media::source(unsigned channel, bool enabled, const std::string &device) {
       d->up.starts.clear();
       d->up.nextKey = GST_CLOCK_TIME_NONE;
       d->up.pacing.resume = 0;
-      d->up.frames = d->up.bytes = d->up.encodeUs = d->up.height = 0;
+      d->up.frames = d->up.bytes = d->up.peakBytes = 0;
+      d->up.encodeUs = d->up.height = 0;
     }
     refresh_screen();
   }

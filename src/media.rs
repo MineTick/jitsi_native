@@ -736,7 +736,12 @@ mod tests {
             "{send}"
         );
         assert!(
-            send["loss"].is_number() && send["encodeMs"].is_number(),
+            send["loss"].is_number()
+                && send["lossAge"].is_number()
+                && send["encodeMs"].is_number()
+                && send["peakKB"].is_number()
+                && send["uplink"].is_number()
+                && send["viewers"].is_number(),
             "{send}"
         );
         assert_eq!(
