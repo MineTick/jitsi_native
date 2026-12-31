@@ -71,12 +71,18 @@ class Echo {
       const auto b = std::inner_product(p, p + mic.size(), p, 0.f);
       const bool stable = dot * dot > 0.4f * a * b;
       const bool consecutive = candidate >= 0 && std::abs(lag - candidate) <= 2;
-      const int frames = lag / bins;
-      if (stable && consecutive && (frames < delay + 2 || frames > delay + 12))
-        delay = std::max(0, frames - 4);
+      // Keep 40-50 ms for WebRTC, with 2.5 ms of hysteresis at each edge
+      constexpr int lead = 4;
+      const int offset = lag - (delay + lead) * bins;
+      if (stable && consecutive &&
+          (offset < -bins / 4 || offset > bins + bins / 4))
+        delay = std::max(0, lag / bins - lead);
       // Leave independent speech at full gain while WebRTC adapts
       if (stable || consecutive)
         target = std::clamp((0.7f - best) * 5, 0.03f, 1.f);
+      // A brief drop in correlation can leak one block of a continuing echo
+      if (stable && consecutive && best > 0.5f)
+        target = std::min(target, gain + 0.1f);
     }
     candidate = lag;
   }
