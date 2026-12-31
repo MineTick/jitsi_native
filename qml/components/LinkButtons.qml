@@ -4,6 +4,7 @@ Row {
     id: root
     required property var book
     required property string link
+    property string meetingCode
     readonly property string url: book ? book.clean(link) : ""
     readonly property bool saved: !!book && book.links.includes(url)
     property bool removable: false
@@ -13,12 +14,13 @@ Row {
     Behavior on opacity { Tween { ms: 120 } }
 
     IconButton {
+        objectName: "copyInvitation"
         iconName: feedback.running ? "check" : "copy"
         iconSize: 19
         iconColor: feedback.running ? "#1ec26a" : "#c2c2c2"
         text: feedback.running ? qsTr("Скопировано") : qsTr("Скопировать ссылку без токена")
         onClicked: {
-            root.book.backend.copy_link(root.url)
+            root.book.backend.copy_link(root.url, root.meetingCode)
             feedback.restart()
         }
         Timer { id: feedback; interval: 1500 }

@@ -17,6 +17,11 @@ Item {
         property int chimes
         property string copied
         property string saved
+        property string copiedCode
+        property int reentries
+        function room_link(address, name) { return address.split(/[?#]/)[0] }
+        function copy_link(address, code) { copied = address; copiedCode = code }
+        function rejoin() { ++reentries }
         function save_diagnostics(path, text) {
             saved = text
             return path.toString().endsWith(".txt")
@@ -34,6 +39,7 @@ Item {
         function join() { update("joined", "demo") }
     }
     Session { id: room; backend: stub }
+    SignalSpy { id: warnings; target: room; signalName: "warning" }
     Component {
         id: meeting
         Meeting { width: 900; height: 600; session: room }
@@ -46,6 +52,9 @@ Item {
         function init() {
             stub.chimes = 0
             stub.copied = ""
+            stub.copiedCode = ""
+            stub.reentries = 0
+            warnings.clear()
             stub.polls = 0
             stub.rttChanges = []
             room.book.storage = StandardPaths.writableLocation(StandardPaths.TempLocation)
@@ -115,6 +124,29 @@ Item {
             verify(!room.diagnosticText().includes("rttMs=70"))
         }
 
+        function test_invitationMismatchWarnsWithoutInterrupting() {
+            stub.update("end", "")
+            room.join("https://meet.example/demo?jwt=private#jn-meeting=0123abcdef", "Аня", "")
+            stub.update("meeting-code", "0123abcdef")
+            compare(warnings.count, 0)
+            stub.update("meeting-code", "9876543210")
+            stub.update("meeting-code", "9876543210")
+            compare(warnings.count, 1)
+            verify(warnings.signalArguments[0][0].includes("другая встреча"))
+            verify(room.joined && !room.reconnecting)
+            compare(stub.reentries, 0)
+            verify(room.diagnosticText().includes("expected=0123abcdef actual=9876543210"))
+            verify(!room.diagnosticText().includes("private"))
+            const view = createTemporaryObject(meeting, root)
+            findChild(view, "copyInvitation").click()
+            compare(stub.copied, "https://meet.example/demo")
+            compare(stub.copiedCode, "9876543210")
+            stub.update("end", "")
+            room.join("https://meet.example/demo", "Аня", "")
+            stub.update("meeting-code", "aaaaaaaaaa")
+            compare(warnings.count, 1)
+        }
+
         function test_diagnosticsKeepMeetingCode() {
             stub.update("xmpp", "WebSocket")
             stub.update("meeting-code", "abcd012345")
@@ -126,6 +158,8 @@ Item {
             stub.update("rejoined", "[]")
             stub.update("xmpp", "BOSH")
             stub.update("meeting-code", "9876543210")
+            compare(warnings.count, 1)
+            verify(room.diagnosticText().includes("expected=abcd012345 actual=9876543210"))
             stub.update("end", "")
             verify(room.diagnosticText().includes("xmpp=BOSH"))
             verify(room.diagnosticText().includes("meeting=9876543210"))

@@ -207,6 +207,15 @@ pub fn room_link(address: &str, name: &str) -> Result<String> {
     Ok(base.to_string())
 }
 
+pub fn invitation(link: &str, code: &str) -> Result<String> {
+    let mut url = room_link(link, "")?;
+    if code.len() == 10 && code.bytes().all(|c| c.is_ascii_hexdigit()) {
+        url.push_str("#jn-meeting=");
+        url.push_str(code);
+    }
+    Ok(url)
+}
+
 fn parse_link(link: &str) -> Result<(Url, String, String)> {
     let mut url = parse_url(link)?;
     let token = url
@@ -489,6 +498,13 @@ mod tests {
     }
     #[test]
     fn stored_links_are_safe_to_share() -> Result<()> {
+        let link = "https://meet.example/demo?jwt=private#password=secret";
+        let active = invitation(link, "0123abcdef")?;
+        assert_eq!(active, "https://meet.example/demo#jn-meeting=0123abcdef");
+        assert_eq!(room_link(&active, "")?, "https://meet.example/demo");
+        assert_eq!(invitation(link, "1234#token")?, "https://meet.example/demo");
+        let (base, room, jwt) = parse_link(&active)?;
+        assert!(base.fragment().is_none() && jwt.is_empty() && room == "demo");
         let created = room_link("meet.example:8443/Acme/", "Мир")?;
         assert_eq!(parse_link(&created)?.1, "мир");
         assert_eq!(

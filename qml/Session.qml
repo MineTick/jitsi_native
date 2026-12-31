@@ -33,6 +33,7 @@ Item {
     property var diagnostics: []
     property string xmppTransport
     property string meetingCode
+    property string expectedMeeting
     readonly property int soloCount: {
         let count = 0
         for (let i = 0; i < tiles.count; ++i)
@@ -264,6 +265,9 @@ Item {
         diagnostics = []
         xmppTransport = ""
         meetingCode = ""
+        const fragment = link.trim().split("#")
+        const match = fragment.length === 2 && /^jn-meeting=([a-f0-9]{10})$/i.exec(fragment[1])
+        expectedMeeting = match ? match[1].toLowerCase() : ""
         joinStartedAt = Date.now()
         busy = true
         status = qsTr("Загрузка настроек...")
@@ -400,6 +404,8 @@ Item {
                     root.tiles.set(i, {frame: "", level: 0, rttTime: 0, networkTime: 0})
                 break
             case "rejoined": {
+                if (!root.expectedMeeting)
+                    root.expectedMeeting = root.meetingCode
                 root.meetingCode = ""
                 root.meetingStartedAt = 0
                 const current = new Set(JSON.parse(data))
@@ -431,6 +437,11 @@ Item {
                 root.xmppTransport = data
                 break
             case "meeting-code":
+                if (root.expectedMeeting && root.expectedMeeting !== data && root.meetingCode !== data) {
+                    root.recordDiagnostic(Date.now(), "meeting-mismatch expected=" + root.expectedMeeting + " actual=" + data)
+                    root.warning(qsTr("По этой ссылке открылась другая встреча. Ожидали %1, получили %2.")
+                        .arg(root.expectedMeeting).arg(data))
+                }
                 root.meetingCode = data
                 break
             case "meeting-start": {

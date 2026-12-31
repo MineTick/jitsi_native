@@ -181,7 +181,12 @@ Item {
                     onTriggered: duration.now = Date.now()
                 }
             }
-            LinkButtons { book: root.session.book; link: root.session.invitation; nickname: root.session.nickname }
+            LinkButtons {
+                book: root.session.book
+                link: root.session.invitation
+                nickname: root.session.nickname
+                meetingCode: root.session.meetingCode
+            }
             MeetingTools { session: root.session }
             StatusLabel {
                 message: root.session.status

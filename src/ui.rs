@@ -44,7 +44,7 @@ pub mod ffi {
         #[qinvokable]
         fn generate_name(self: &Conference) -> QString;
         #[qinvokable]
-        fn copy_link(self: &Conference, link: &QString);
+        fn copy_link(self: &Conference, link: &QString, code: &QString);
         #[qinvokable]
         fn copy_diagnostics(self: &Conference, text: &QString);
         #[qinvokable]
@@ -300,10 +300,9 @@ impl ffi::Conference {
         ffi::random_room()
     }
 
-    fn copy_link(&self, link: &QString) {
-        let safe = self.room_link(link, &QString::default());
-        if !safe.to_string().is_empty() {
-            ffi::copy_text(&safe);
+    fn copy_link(&self, link: &QString, code: &QString) {
+        if let Ok(safe) = crate::config::invitation(&link.to_string(), &code.to_string()) {
+            ffi::copy_text(&QString::from(safe.as_str()));
         }
     }
 
