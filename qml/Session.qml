@@ -266,8 +266,7 @@ Item {
         diagnostics = []
         xmppTransport = ""
         meetingCode = ""
-        const fragment = link.trim().split("#")
-        const match = fragment.length === 2 && /^jn-meeting=([a-f0-9]{10})$/i.exec(fragment[1])
+        const match = /#jn-meeting=([a-f0-9]{10})(?:#|$)/i.exec(link.trim())
         expectedMeeting = match ? match[1].toLowerCase() : ""
         joinStartedAt = Date.now()
         busy = true
