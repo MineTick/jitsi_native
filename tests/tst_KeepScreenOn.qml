@@ -45,7 +45,7 @@ TestCase {
         compare(changes, [])
         stub.update("joined", "demo")
         compare(changes, [true])
-        stub.update("reconnecting", "1")
+        stub.update("reconnecting", '[1,"xmpp-transport"]')
         stub.update("rejoined", "[]")
         compare(changes, [true])
 

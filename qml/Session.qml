@@ -362,6 +362,7 @@ Item {
                 root.recordDiagnostic(Date.now(), "status=" + data)
                 break
             case "warning": root.warning(data); break
+            case "diagnostic": root.recordDiagnostic(Date.now(), data); break
             case "snapshot": root.notice(qsTr("Кадр сохранён · %1").arg(data)); break
             case "codec": root.codec = JSON.parse(data); break
             case "stats": root.statistics(JSON.parse(data)); break
@@ -388,16 +389,19 @@ Item {
                 if (root.tiles.count)
                     root.tiles.setProperty(0, "hand", root.hand)
                 break
-            case "reconnecting":
-                root.reconnectAttempt = Number(data)
+            case "reconnecting": {
+                const [attempt, cause] = JSON.parse(data)
+                root.reconnectAttempt = attempt
                 root.moderator = false
                 root.tiles.setProperty(0, "moderator", false)
                 root.filesReady = false
                 root.fileBusy = false
                 root.status = qsTr("Нет связи")
-                // Fall through to hide stale frames until the roster returns
+                data = "reconnect cause=" + cause + " attempt=" + attempt + " xmpp=" + (root.xmppTransport || "-")
+            }
+            // fallthrough
             case "media-reset":
-                root.recordDiagnostic(Date.now(), "reset " + (root.reconnecting ? "reconnect" : data))
+                root.recordDiagnostic(Date.now(), "reset " + data)
                 root.codec = ({})
                 root.mediaReset()
                 for (let i = 0; i < root.tiles.count; ++i)

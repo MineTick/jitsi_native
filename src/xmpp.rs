@@ -464,7 +464,7 @@ struct Room<'a> {
     stage: Stage,
     reconnecting: bool,
     changed_endpoint: bool,
-    link_lost: bool,
+    reconnect_cause: Option<&'static str>,
     had_media: bool,
     endpoint: String,
     jid: String,
@@ -512,7 +512,7 @@ impl<'a> Room<'a> {
             stage: Stage::Login,
             reconnecting: false,
             changed_endpoint: false,
-            link_lost: false,
+            reconnect_cause: None,
             had_media: false,
             endpoint: format!("{:08x}", fastrand::u32(..)),
             jid: String::new(),
@@ -566,7 +566,12 @@ impl<'a> Room<'a> {
                 "Связь прервалась во время передачи файла",
             );
         }
-        emit(self.window, "reconnecting", attempt.to_string());
+        let cause = self.reconnect_cause.unwrap_or("manual");
+        emit(
+            self.window,
+            "reconnecting",
+            json!([attempt, cause]).to_string(),
+        );
         let resume_relay = self.route != IceRoute::Auto
             && match &self.call {
                 Some(call) => call.stable() && call.disconnected.is_none(),
@@ -1097,7 +1102,7 @@ impl<'a> Room<'a> {
             ("message", _) => self.message(n),
             ("failure", _) => bail!("Сервер отклонил вход. Проверьте учётные данные или токен"),
             ("close", _) => {
-                self.link_lost = true;
+                self.reconnect_cause.get_or_insert("xmpp-close");
                 Ok(())
             }
             ("error", _)
@@ -1105,7 +1110,7 @@ impl<'a> Room<'a> {
                     e.has_tag_name("connection-timeout") || e.has_tag_name("system-shutdown")
                 }) =>
             {
-                self.link_lost = true;
+                self.reconnect_cause = Some("xmpp-stream-error");
                 Ok(())
             }
             ("error", _) => {
@@ -1136,7 +1141,7 @@ impl<'a> Room<'a> {
             None => false,
             Some((_, false)) => true,
             Some((_, true)) => {
-                self.link_lost = true;
+                self.reconnect_cause = Some("room-ping-timeout");
                 return Ok(());
             }
         };
@@ -1241,7 +1246,7 @@ impl<'a> Room<'a> {
                         return Ok(())
                     }
                     Some(_) => {
-                        self.link_lost = true;
+                        self.reconnect_cause = Some("room-ping-rejected");
                         return Ok(());
                     }
                 }
@@ -2124,7 +2129,7 @@ impl<'a> Room<'a> {
                         )
                     })
                 {
-                    self.link_lost = true;
+                    self.reconnect_cause = Some("jingle-terminated");
                     return Ok(());
                 }
                 self.call = None;
@@ -2159,7 +2164,7 @@ impl<'a> Room<'a> {
     fn check_setup(&mut self, now: Instant) -> Result<()> {
         self.send_pending_restart(now)?;
         if self.restarting_until.is_some_and(|time| time <= now) {
-            self.media_unavailable()?;
+            self.media_unavailable("media-restart-timeout")?;
         }
         let fallback = self.fallback_route();
         if let Some(call) = self.call.as_mut() {
@@ -2318,7 +2323,7 @@ impl<'a> Room<'a> {
                 &self.tx,
                 call.jingle("session-terminate", &reason, &self.jid),
             )?;
-            self.media_unavailable()?;
+            self.media_unavailable("media-unavailable")?;
         }
         Ok(())
     }
@@ -2720,11 +2725,11 @@ impl<'a> Room<'a> {
         Ok(())
     }
 
-    fn media_unavailable(&mut self) -> Result<()> {
+    fn media_unavailable(&mut self, cause: &'static str) -> Result<()> {
         self.restarting_until = None;
         self.pending_restart = None;
         if self.had_media {
-            self.link_lost = true;
+            self.reconnect_cause = Some(cause);
             return Ok(());
         }
         emit(self.window, "warning", "Нет медиасвязи. Чат доступен");
@@ -2914,6 +2919,7 @@ async fn serve(
                     result?;
                     bail!("Сервер закрыл соединение");
                 }
+                room.reconnect_cause.get_or_insert("xmpp-transport");
                 return Ok(true);
             }
             Some(xml)=packets.recv()=>{
@@ -3007,13 +3013,15 @@ async fn serve(
                     ping=true;
                 }
                 if room.stage == Stage::Room || room.reconnecting {
-                    room.link_lost |= idle >= 18;
+                    if idle >= 18 {
+                        room.reconnect_cause.get_or_insert("xmpp-idle");
+                    }
                 } else {
                     ensure!(idle<60,"Сервер не отвечает");
                 }
             }
         }
-        if room.link_lost {
+        if room.reconnect_cause.is_some() {
             ensure!(
                 room.stage == Stage::Room || room.reconnecting,
                 "Сервер закрыл соединение"
@@ -3142,8 +3150,9 @@ mod tests {
         let server = meeting_server()?;
         let (tx, rx) = mpsc::unbounded_channel();
         let mut attempts = Vec::new();
+        let (window, resets) = observe(&["reconnecting"]);
         maintain(
-            &|_, _| {},
+            &window,
             &server,
             &Client::new(),
             reconnect_login(),
@@ -3181,6 +3190,8 @@ mod tests {
         assert_eq!(attempts.len(), 3);
         assert!((9..=11).contains(&(attempts[1] - attempts[0]).as_secs()));
         assert!((30..=32).contains(&(attempts[2] - attempts[1]).as_secs()));
+        assert_eq!(resets.try_recv()?, r#"[1,"room-ping-rejected"]"#);
+        assert_eq!(resets.try_recv()?, r#"[2,"room-ping-timeout"]"#);
         Ok(())
     }
 
@@ -3208,14 +3219,14 @@ mod tests {
                 "<iq from='{own}' type='get' id='echo'><ping xmlns='urn:xmpp:ping'/></iq>"
             ))?;
             assert!(stanza(&mut out).contains("type='result'"));
-            assert!(room.room_ping.is_some() && !room.link_lost);
+            assert!(room.room_ping.is_some() && room.reconnect_cause.is_none());
             room.receive(&if condition.is_empty() {
                 result
             } else {
                 error(condition)
             })?;
             room.receive(&error("not-acceptable"))?;
-            assert!(room.room_ping.is_none() && !room.link_lost);
+            assert!(room.room_ping.is_none() && room.reconnect_cause.is_none());
         }
         Ok(())
     }
@@ -3300,6 +3311,19 @@ mod tests {
         let events: Vec<_> = events.try_iter().collect();
         assert_eq!(events.iter().filter(|(k, _)| *k == "sound").count(), 1);
         assert_eq!(events.iter().filter(|(k, _)| *k == "rejoined").count(), 2);
+        let resets: Vec<_> = events
+            .iter()
+            .filter(|(k, _)| *k == "reconnecting")
+            .map(|(_, data)| data.as_str())
+            .collect();
+        assert_eq!(
+            resets,
+            [
+                r#"[1,"xmpp-transport"]"#,
+                r#"[2,"xmpp-transport"]"#,
+                r#"[3,"xmpp-idle"]"#
+            ]
+        );
         Ok(())
     }
 
@@ -3953,9 +3977,9 @@ mod tests {
         room.media(event("ice-disconnected"))?;
         room.check_setup(after(10))?;
         assert!(room.call.is_none());
-        assert!(!room.link_lost);
+        assert!(room.reconnect_cause.is_none());
         room.check_setup(after(20))?;
-        assert!(room.link_lost);
+        assert_eq!(room.reconnect_cause, Some("media-restart-timeout"));
         let mut restarts = 0;
         while let Ok(Packet::Stanza(xml)) = out.try_recv() {
             restarts += usize::from(xml.contains("restart='true'"));
@@ -3991,7 +4015,7 @@ mod tests {
         offer_audio(&mut room)?;
         room.media(event("connected"))?;
         assert_eq!(room.route, IceRoute::UdpRelay);
-        assert!(room.stage == Stage::Room && !room.link_lost);
+        assert!(room.stage == Stage::Room && room.reconnect_cause.is_none());
         assert_eq!(updates.try_iter().last().as_deref(), Some("Подключено"));
         Ok(())
     }
@@ -4132,7 +4156,7 @@ mod tests {
                 room.call = incoming_call(&server)?.0.call;
                 room.ice_servers.push("turn://fresh.test:3478".into());
                 room.media(event("ice-failed"))?;
-                assert!(room.link_lost);
+                assert_eq!(room.reconnect_cause, Some("media-unavailable"));
                 room.reconnect(mpsc::unbounded_channel().0, 1);
                 assert_eq!(room.route, IceRoute::Auto);
             }
@@ -4152,7 +4176,7 @@ mod tests {
             tokio::time::advance(Duration::from_secs(5)).await;
             room.media(event("ice-failed"))?;
         }
-        assert!(room.link_lost && room.pending_restart.is_none());
+        assert!(room.reconnect_cause.is_some() && room.pending_restart.is_none());
         Ok(())
     }
 
@@ -4196,7 +4220,7 @@ mod tests {
             room.media(event("connected"))?;
             room.media(event("ice-failed"))?;
             assert_eq!(room.route, expected);
-            assert!(room.restarting_until.is_some() && !room.link_lost);
+            assert!(room.restarting_until.is_some() && room.reconnect_cause.is_none());
         }
         Ok(())
     }
@@ -4382,7 +4406,7 @@ mod tests {
             assert_eq!(room.call.is_none(), tls && !allocated);
             if tls && !allocated {
                 assert_eq!(room.route, IceRoute::Relay);
-                assert!(!room.link_lost);
+                assert!(room.reconnect_cause.is_none());
             }
         }
         Ok(())
