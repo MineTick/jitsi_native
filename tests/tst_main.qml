@@ -80,6 +80,7 @@ Item {
             verify(!!dialog && !dialog.visible)
             compare(dialog.snapshot, "")
             verify(!toast())
+            waitForRendering(copy)
             mouseClick(copy)
             verify(stub.copied.includes("В комнате"))
             verify(!stub.copied.includes("demo"))

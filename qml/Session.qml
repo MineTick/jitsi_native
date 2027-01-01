@@ -64,6 +64,7 @@ Item {
     signal cameraError(string message)
     signal warning(string message)
     signal notice(string message)
+    signal quitRequested()
     signal incomingMessage()
     signal mark(string key, string sender, real px, real py, bool pin)
     signal statistics(var report)
@@ -582,7 +583,7 @@ Item {
                 if (data)
                     root.warning(data)
                 if (root.quitting)
-                    Qt.quit()
+                    root.quitRequested()
                 break
             }
         }

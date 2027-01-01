@@ -8,8 +8,11 @@ QtObject {
     property alias keepScreenOn: store.keepScreenOn
     readonly property Settings settings: Settings {
         id: store
-        location: root.storage
         property bool keepScreenOn: true
+        property bool checkUpdates: true
+        property bool downloadUpdates: false
+        property bool installUpdatesOnExit: false
+        location: root.storage
     }
     property var links: []
     property string lastName

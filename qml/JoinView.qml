@@ -7,6 +7,8 @@ import "components"
 Flickable {
     id: root
     required property var session
+    property alias updates: updates
+    property real entrance: 0
     readonly property bool compact: height < 500
     readonly property real headerHeight: actions.height + 24
     contentWidth: Math.max(width, 600, (brand.implicitWidth + actions.implicitWidth + 16) / 0.89)
@@ -14,15 +16,19 @@ Flickable {
     boundsBehavior: Flickable.StopAtBounds
     ScrollBar.vertical: ScrollBar {}
     ScrollBar.horizontal: ScrollBar {}
-    property real entrance: 0
     Component.onCompleted: entrance = 1
-    Behavior on entrance { Tween { ms: 260 } }
+    Behavior on entrance { Tween { duration: Theme.durationReveal } }
+
+    UpdatesDialog {
+        id: updates
+        session: root.session
+    }
 
     Row {
         id: brand
         x: content.x
         y: (content.y - height) / 2
-        spacing: 12
+        spacing: Theme.spacingM
         Rectangle {
             width: 36
             height: width
@@ -37,20 +43,139 @@ Flickable {
             color: "white"
             anchors.verticalCenter: parent.verticalCenter
         }
-        Label {
+        Button {
+            id: versionButton
+            property real reveal: root.entrance === 1 && updates.version ? 1 : 0
+            readonly property real expansion: smoothStep(Math.min(1, reveal * 2))
+            readonly property real blend: smoothStep(Math.max(0, (reveal - 0.25) / 0.75))
+            readonly property real expandedWidth: 24 + Math.max(actionRow.implicitWidth,
+                metrics.advanceWidth(qsTr("Установить")) + 22, metrics.advanceWidth(qsTr("Загрузка %1%").arg(100)))
+            readonly property bool showVersions: brand.x + x + expandedWidth + 28 + versionPair.implicitWidth <= actions.x
             objectName: "appVersion"
             anchors.verticalCenter: parent.verticalCenter
-            text: "v" + Qt.application.version
+            anchors.alignWhenCentered: false
+            text: updates.version ? actionText(updates.stage) : currentVersion.text
             visible: Qt.application.version !== ""
-            font.pixelSize: 12
-            font.weight: Font.Medium
-            color: "#cec9ff"
-            padding: 3
-            leftPadding: 8
-            rightPadding: 8
-            background: Rectangle { radius: 7; color: "#27233e" }
+            enabled: !root.session.busy
+            padding: 0
+            horizontalPadding: 0
+            implicitWidth: (currentVersion.implicitWidth + 16) * (1 - expansion) + expandedWidth * expansion
+            implicitHeight: 24 + 8 * expansion
+            contentItem: Item {
+                clip: versionButton.reveal > 0 && versionButton.reveal < 1
+                Label {
+                    id: currentVersion
+                    objectName: "versionNumber"
+                    anchors {
+                        centerIn: parent
+                        alignWhenCentered: false
+                        verticalCenterOffset: -16 * versionButton.blend
+                    }
+                    text: "v" + Qt.application.version
+                    font.pixelSize: 12
+                    font.weight: Font.Medium
+                    color: "#cec9ff"
+                    opacity: 1 - versionButton.blend
+                    Accessible.ignored: true
+                }
+                Row {
+                    id: actionRow
+                    objectName: "updateCaption"
+                    x: (versionButton.expandedWidth - width) / 2
+                    anchors {
+                        verticalCenter: parent.verticalCenter
+                        alignWhenCentered: false
+                        verticalCenterOffset: 16 * (1 - versionButton.blend)
+                    }
+                    opacity: versionButton.blend * updates.stageOpacity
+                    spacing: 6
+                    Glyph {
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: updates.shownStage !== "download"
+                        name: updates.shownStage === "offer" ? "save" : "refresh"
+                        size: 16
+                        color: caption.color
+                    }
+                    Label {
+                        id: caption
+                        text: versionButton.actionText(updates.shownStage)
+                        color: "#e1ddff"
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                        Accessible.ignored: true
+                    }
+                }
+            }
+            background: Rectangle {
+                id: badgeFace
+                radius: 7 + 9 * versionButton.expansion
+                color: versionButton.down ? "#574b98"
+                    : versionButton.hovered ? "#453d78" : updates.version ? "#302957" : "#27233e"
+                border.color: versionButton.visualFocus ? "white" : updates.version ? "#6356a9" : "transparent"
+                Behavior on color { Tween {} }
+                Behavior on border.color { Tween {} }
+                Item {
+                    id: glow
+                    objectName: "updateGlow"
+                    anchors.fill: parent
+                    z: -1
+                    opacity: updates.shownStage === "offer" ? 1 : 0
+                    visible: opacity > 0
+                    Theme.SmoothToggle on opacity {}
+                    Repeater {
+                        model: glow.visible ? 12 : 0
+                        Rectangle {
+                            required property int index
+                            anchors.fill: parent
+                            anchors.margins: -1 - index
+                            radius: badgeFace.radius + 1 + index
+                            color: "#917aff"
+                            opacity: versionButton.blend * 0.08 * (1 - index / 12)
+                        }
+                    }
+                }
+            }
             opacity: Math.max(0, root.entrance * 2 - 1)
             scale: 0.88 + 0.12 * opacity
+            Accessible.name: qsTr("Обновления · %1").arg(text)
+            Accessible.description: updates.versions
+            onClicked: updates.open()
+            // Width and text ease separately on a linear timeline
+            Behavior on reveal {
+                enabled: root.visible
+                NumberAnimation { duration: 2 * (updates.version ? Theme.durationReveal : Theme.durationDismiss) }
+            }
+            FontMetrics { id: metrics; font: caption.font }
+            Label {
+                id: versionPair
+                objectName: "updateVersionPair"
+                x: versionButton.expandedWidth + Theme.spacingM
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.alignWhenCentered: false
+                font: currentVersion.font
+                color: "#e1ddff"
+                opacity: versionButton.showVersions && versionButton.reveal === 1 ? 1 : 0
+                visible: versionButton.showVersions && opacity > 0
+                Accessible.ignored: true
+                Theme.SmoothToggle on opacity { enabled: root.visible && versionButton.showVersions }
+                Binding on text {
+                    when: !!updates.version
+                    value: qsTr("v%1  \u2192  v%2").arg(Qt.application.version).arg(updates.version)
+                    restoreMode: Binding.RestoreNone
+                }
+            }
+            AnimatedToolTip {
+                visible: !updates.visible && (versionButton.hovered || versionButton.visualFocus)
+                text: updates.versions || qsTr("Обновления")
+            }
+            function smoothStep(t: real): real {
+                return t * t * (3 - 2 * t)
+            }
+            function actionText(stage: string): string {
+                if (stage === "install" || stage === "restart") return qsTr("Установка")
+                if (stage === "download") return qsTr("Загрузка %1%").arg(updates.percent)
+                return stage === "ready" ? qsTr("Установить") : qsTr("Обновить")
+            }
         }
     }
 
@@ -153,7 +278,7 @@ Flickable {
                 name: displayName.text.trim()
                 opacity: live.ready ? 0 : 1
                 scale: 0.9 + opacity * 0.1
-                Behavior on opacity { Tween { ms: 180 } }
+                Behavior on opacity { Tween {} }
             }
             Loader {
                 id: live
@@ -266,7 +391,7 @@ Flickable {
                 }
                 font.pixelSize: 16
                 spacing: hovered && !root.session.busy ? 12 : 6
-                Behavior on spacing { Tween { ms: 150 } }
+                Behavior on spacing { Tween {} }
                 Layout.fillWidth: true
                 Layout.topMargin: root.compact ? 6 : 10
                 LayoutMirroring.enabled: true

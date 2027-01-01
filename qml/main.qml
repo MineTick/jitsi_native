@@ -10,15 +10,34 @@ ClientWindow {
     required property var backend
     property Component audioDevices: MediaDevices {}
     property real meetingProgress: callState.joined && room.status === Loader.Ready ? 1 : 0
+    property var logFile: Dialogs.FileDialog {
+        property string snapshot
+        objectName: "diagnosticsFile"
+        parentWindow: root
+        title: qsTr("Сохранить лог связи")
+        fileMode: Dialogs.FileDialog.SaveFile
+        defaultSuffix: "txt"
+        onAccepted: {
+            if (root.backend.save_diagnostics(selectedFile.toString(), snapshot))
+                callState.notice(qsTr("Лог связи сохранён"))
+            else
+                callState.warning(qsTr("Не удалось сохранить лог связи"))
+            snapshot = ""
+        }
+        onRejected: snapshot = ""
+    }
     title: qsTr("Jitsi Native")
     visible: true
     width: 1080
     height: 660
     minimumWidth: 760
     minimumHeight: 540
-    color: "#040404"
+    color: Theme.background
 
-    Behavior on meetingProgress { Tween {} }
+    Behavior on meetingProgress {
+        id: transition
+        Tween { duration: transition.targetValue ? Theme.durationReveal : Theme.durationDismiss }
+    }
 
     Binding {
         target: root.backend
@@ -32,6 +51,7 @@ ClientWindow {
         onCameraError: message => notices.show(message || qsTr("Камера недоступна"), "hidden")
         onWarning: message => notices.show(message, "alert")
         onNotice: message => notices.show(message, "check")
+        onQuitRequested: Qt.callLater(root.close)
         onSaveDiagnosticsRequested: (destination, snapshot) => {
             const dialog = root.logFile
             if (dialog.visible)
@@ -40,22 +60,6 @@ ClientWindow {
             dialog.selectedFile = destination
             dialog.open()
         }
-    }
-    property var logFile: Dialogs.FileDialog {
-        objectName: "diagnosticsFile"
-        property string snapshot
-        parentWindow: root
-        title: qsTr("Сохранить лог связи")
-        fileMode: Dialogs.FileDialog.SaveFile
-        defaultSuffix: "txt"
-        onAccepted: {
-            if (root.backend.save_diagnostics(selectedFile.toString(), snapshot))
-                callState.notice(qsTr("Лог связи сохранён"))
-            else
-                callState.warning(qsTr("Не удалось сохранить лог связи"))
-            snapshot = ""
-        }
-        onRejected: snapshot = ""
     }
     Loader {
         id: audio
@@ -76,7 +80,7 @@ ClientWindow {
             y: 16 * (1 - lobby.entrance)
         }
         visible: opacity > 0
-        enabled: !callState.joined
+        enabled: !callState.joined && !lobby.updates.installing
     }
     Loader {
         id: room
@@ -103,6 +107,8 @@ ClientWindow {
             event.accepted = false
             callState.quitting = true
             root.backend.leave()
+        } else if (lobby.updates.waitOnExit()) {
+            event.accepted = false
         }
     }
 }

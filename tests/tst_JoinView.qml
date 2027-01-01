@@ -15,16 +15,16 @@ Item {
             width: root.width
             height: root.height
             session: Session {
-                parent: joinView
                 property string requestedLog
-                onSaveDiagnosticsRequested: (file, snapshot) => requestedLog = snapshot
+                parent: joinView
                 backend: QtObject {
-                    signal update(string kind, string data)
                     property string copied
+                    signal update(string kind, string data)
                     function join() {}
                     function copy_diagnostics(text) { copied = text }
                 }
                 status: qsTr("Подключение к серверу\nПовторная попытка")
+                onSaveDiagnosticsRequested: (file, snapshot) => requestedLog = snapshot
             }
         }
     }
@@ -72,6 +72,9 @@ Item {
                 tryCompare(view, "entrance", 1)
                 compare(version.text, "v0.1.0-dev.123")
                 verify(version.mapToItem(actions, version.width, 0).x < 0)
+                mouseClick(version)
+                tryCompare(view.updates, "opened", true)
+                verify(!view.updates.supported)
             } finally {
                 Qt.application.version = previous
             }
