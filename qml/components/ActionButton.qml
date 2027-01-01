@@ -13,15 +13,15 @@ Button {
     }
     opacity: enabled ? 1 : 0.55
     scale: down ? 0.97 : 1
-    Behavior on scale { Tween { ms: 120 } }
-    Behavior on opacity { Tween { ms: 150 } }
+    Behavior on scale { Theme.QuickFeedback {} }
+    Behavior on opacity { Tween {} }
 
     background: Rectangle {
         radius: 10
         color: root.flat
-            ? root.down ? "#525252" : root.hovered ? "#292929" : "transparent"
-            : root.down ? "#0056e0" : root.hovered ? "#246fe5" : "#4687ed"
+            ? root.down ? Theme.controlHover : root.hovered ? Theme.backgroundTertiary : "transparent"
+            : root.down ? "#0056e0" : root.hovered ? Theme.accentHover : Theme.accent
         border.color: root.visualFocus ? "white" : "transparent"
-        Behavior on color { Tween { ms: 120 } }
+        Behavior on color { Tween {} }
     }
 }

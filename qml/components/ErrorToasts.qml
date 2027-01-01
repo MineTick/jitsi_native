@@ -4,7 +4,7 @@ import QtQuick.Controls.Basic
 
 Column {
     id: root
-    spacing: 8
+    spacing: Theme.spacingS
 
     function show(message: string, icon: string) {
         if (!message)
@@ -38,7 +38,7 @@ Column {
             Component.onCompleted: timeout.start()
             Behavior on opacity {
                 SequentialAnimation {
-                    Tween { ms: 175 }
+                    Tween { duration: timeout.running ? Theme.durationReveal : Theme.durationDismiss }
                     ScriptAction { script: if (!timeout.running && toast.index >= 0) errors.remove(toast.index) }
                 }
             }
@@ -47,7 +47,7 @@ Column {
                 anchors { left: parent.left; leftMargin: 15; verticalCenter: parent.verticalCenter }
                 name: toast.icon
                 color: toast.icon === "check" ? "#76e5bb" : "#ffaaaa"
-                size: 20
+                size: Theme.iconSizeS
             }
             Label {
                 id: notice

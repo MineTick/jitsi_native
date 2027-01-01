@@ -24,18 +24,18 @@ AbstractButton {
         border.width: root.visualFocus ? 2 : root.borderWidth
         opacity: root.showBackground ? (root.down ? 0.75 : 1)
             : root.down ? 0.55 : root.hovered || root.visualFocus ? 0.32 : 0
-        Behavior on color { Tween { ms: 120 } }
-        Behavior on opacity { Tween { ms: 120 } }
+        Behavior on color { Tween {} }
+        Behavior on opacity { Theme.QuickFeedback {} }
     }
 
     scale: down ? 0.9 : hovered ? 1.05 : 1
-    Behavior on scale { Tween { ms: 120 } }
+    Behavior on scale { Theme.QuickFeedback {} }
 
     contentItem: Glyph {
         name: root.iconName
         size: root.iconSize
         color: root.iconColor
-        Behavior on color { Tween { ms: 120 } }
+        Behavior on color { Tween {} }
     }
 
     AnimatedToolTip {

@@ -23,7 +23,7 @@ PanelDialog {
 
     ColumnLayout {
         width: parent.width
-        spacing: 12
+        spacing: Theme.spacingM
         Label {
             color: "#d0d1e4"
             textFormat: Text.PlainText

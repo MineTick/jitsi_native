@@ -26,7 +26,7 @@ TextField {
     rightPadding: 16 + clearButton.opacity * (clearButton.width - 2)
 
     background: Rectangle {
-        radius: 8
+        radius: Theme.radiusL
         color: {
             if (!root._win) return root.accentColor
             const a = root.activeFocus ? 0.30
@@ -42,9 +42,9 @@ TextField {
         }
         border.width: (root.activeFocus || hoverHandler.hovered) ? 2 : 1
 
-        Behavior on color { Tween { ms: 150 } }
-        Behavior on border.color { Tween { ms: 150 } }
-        Behavior on border.width { Tween { ms: 150 } }
+        Behavior on color { Tween {} }
+        Behavior on border.color { Tween {} }
+        Behavior on border.width { Tween {} }
     }
 
     // TextField.hovered is unreliable with the Basic style
@@ -63,7 +63,7 @@ TextField {
             leftMargin: 16
             verticalCenter: parent.verticalCenter
         }
-        Behavior on color { Tween { ms: 150 } }
+        Behavior on color { Tween {} }
     }
 
     IconButton {
@@ -79,7 +79,7 @@ TextField {
         enabled: root.clearable && root.enabled && root.text.length > 0
         opacity: enabled ? 1 : 0
         visible: opacity > 0
-        Behavior on opacity { Tween { ms: 120 } }
+        Behavior on opacity { Theme.QuickFeedback {} }
         onClicked: {
             root.clear()
             root.forceActiveFocus()

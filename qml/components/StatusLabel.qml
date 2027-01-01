@@ -8,8 +8,8 @@ Label {
     textFormat: Text.PlainText
     opacity: message ? 1 : 0
     transform: Translate { y: 5 * (1 - root.opacity) + root.offset }
-    Behavior on opacity { Tween { ms: 150 } }
-    Behavior on color { Tween { ms: 150 } }
+    Behavior on opacity { Tween {} }
+    Behavior on color { Tween {} }
 
     // Keep the last line until it has faded out
     onMessageChanged: {
@@ -26,6 +26,5 @@ Label {
         property: "offset"
         from: 4
         to: 0
-        ms: 150
     }
 }

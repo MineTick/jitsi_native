@@ -11,7 +11,7 @@ Row {
     property string nickname
     enabled: url !== ""
     opacity: enabled ? 1 : 0.4
-    Behavior on opacity { Tween { ms: 120 } }
+    Behavior on opacity { Theme.QuickFeedback {} }
 
     IconButton {
         objectName: "copyInvitation"
@@ -28,7 +28,7 @@ Row {
     IconButton {
         objectName: "bookmark"
         iconName: root.removable ? "close" : "star"
-        iconSize: 20
+        iconSize: Theme.iconSizeS
         iconColor: root.saved && !root.removable ? "#ffd600" : "#c2c2c2"
         text: root.saved ? qsTr("Убрать из сохранённых") : qsTr("Сохранить комнату")
         onClicked: {
