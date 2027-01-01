@@ -56,6 +56,14 @@ mkdir -p "$contents/PlugIns/imageformats"
 cp "$plugins/imageformats/libqsvg.dylib" "$contents/PlugIns/imageformats/"
 macdeployqt "$app" -qmldir="$PWD/qml" -no-strip -verbose=2
 
+# Qt uses AVFoundation for camera previews. Calls keep GStreamer's own FFmpeg.
+media_plugins="$contents/PlugIns/multimedia"
+test -f "$media_plugins/libdarwinmediaplugin.dylib"
+if [[ -f "$media_plugins/libffmpegmediaplugin.dylib" ]]; then
+    mv "$media_plugins/libffmpegmediaplugin.dylib" \
+        "$contents"/Frameworks/lib{avcodec,avformat,avutil,swresample,swscale}.*.dylib "$work/"
+fi
+
 echo "[$(date -u +%T)] Bundling GStreamer"
 bash packaging/macos/bundle-gstreamer.sh "$gst" "$contents"
 if [[ -d "$gst/share/licenses" ]]; then
@@ -93,6 +101,16 @@ for permission in Microphone Camera; do
 done
 mkdir "$work/home"
 [[ $(env -i HOME="$work/home" PATH=/usr/bin:/bin "$bin" --version) == "$version" ]]
+echo "[$(date -u +%T)] Checking Qt camera preview"
+clang++ -std=c++17 -arch x86_64 -F"$(qmake -query QT_INSTALL_LIBS)" \
+    -framework QtCore -framework QtGui -framework QtMultimedia \
+    -Wl,-rpath,"$contents/Frameworks" tests/macos-preview.cpp -o "$work/preview"
+env -i HOME="$work/home" PATH=/usr/bin:/bin QT_PLUGIN_PATH="$contents/PlugIns" \
+    DYLD_PRINT_LIBRARIES=1 "$work/preview" "$contents/PlugIns" >"$work/preview.log" 2>&1 || {
+    cat "$work/preview.log" >&2
+    exit 1
+}
+grep -F '/Jitsi Native.app/Contents/PlugIns/multimedia/libdarwinmediaplugin.dylib' "$work/preview.log"
 if [[ -n ${GITHUB_OUTPUT:-} ]]; then
     echo "version=$version" >> "$GITHUB_OUTPUT"
 fi
