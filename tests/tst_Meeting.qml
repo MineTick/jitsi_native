@@ -30,6 +30,8 @@ Item {
         property int polls
         property var rttChanges
         function share_rtt(enabled) { rttChanges.push(enabled) }
+        function share(enabled) { update("share", enabled ? "pending" : "off") }
+        function pause_screen(paused) { update("share", paused ? "paused" : "on") }
         function stats() { ++polls }
         signal update(string kind, string data)
         function chat_sound() { ++chimes }
@@ -364,6 +366,54 @@ Item {
             stub.update("share", "on")
             compare(hint.message, "")
             tryCompare(hint, "visible", false)
+        }
+
+        function test_onlyPresenterCanPauseOrResume() {
+            const view = createTemporaryObject(meeting, root)
+            verify(!!view, "Meeting exists")
+            const pause = findChild(view, "pauseScreen")
+            verify(!!pause, "Pause button exists")
+            const share = findChild(view, "shareScreen")
+            verify(!!share, "Share button exists")
+            const hint = findChild(view, "shareHint")
+            verify(!!hint, "Sharing hint exists")
+            room.videoTile("guest/v1", "Ева", true)
+            compare(pause.visible, false)
+            stub.update("share", "pending")
+            compare(pause.visible, false)
+            stub.update("share", "ready")
+            compare(pause.visible, false)
+            stub.update("share", "on")
+            tryCompare(pause, "visible", true)
+            tryCompare(hint, "visible", false)
+            waitForRendering(view)
+            const controlsY = pause.parent.y
+            mouseClick(pause)
+            tryCompare(room, "sharing", "paused")
+            tryCompare(pause, "iconName", "play")
+            compare(hint.message, "")
+            verify(pause.text.includes("Продолжить показ экрана"))
+            verify(pause.text.includes("участники видят последний кадр"))
+            waitForRendering(view)
+            compare(pause.parent.y, controlsY)
+            tryVerify(() => room.find("desktop") >= 0)
+            stub.update("reconnecting", '[1,"xmpp-transport"]')
+            verify(hint.message.includes("Восстанавливаем связь"))
+            stub.update("media-reset", "")
+            stub.update("rejoined", '["guest"]')
+            tryCompare(room, "sharing", "paused")
+            compare(hint.message, "")
+            mouseClick(pause)
+            tryCompare(room, "sharing", "on")
+            tryCompare(pause, "iconName", "pause")
+            compare(pause.text, "Приостановить показ экрана")
+            tryCompare(hint, "message", "")
+            mouseClick(pause)
+            tryCompare(room, "sharing", "paused")
+            mouseClick(share)
+            tryCompare(room, "sharing", "off")
+            tryCompare(pause, "visible", false)
+            tryVerify(() => room.find("desktop") < 0 && room.find("guest/v1") >= 0)
         }
 
         function test_popOutScreen() {

@@ -64,6 +64,8 @@
   <file>qml/icons/people.svg</file>
   <file>qml/icons/person.svg</file>
   <file>qml/icons/screen.svg</file>
+  <file>qml/icons/pause.svg</file>
+  <file>qml/icons/play.svg</file>
   <file>qml/icons/send.svg</file>
   <file>qml/icons/settings.svg</file>
   <file>qml/icons/speaker.svg</file>

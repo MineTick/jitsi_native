@@ -44,7 +44,7 @@ ActionButton {
     }
     Timer {
         running: root.connected
-        interval: panel.visible || root.session.sharing === "on" ? 1000 : 3000
+        interval: panel.visible || ["on", "paused"].includes(root.session.sharing) ? 1000 : 3000
         repeat: true
         triggeredOnStart: true
         onTriggered: root.session.backend.stats()

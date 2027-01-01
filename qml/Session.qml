@@ -473,10 +473,10 @@ Item {
                 break
             }
             case "share":
-                if (data === "on" || data === "off")
+                if (data === "on" || data === "paused" || data === "off")
                     root.recordDiagnostic(Date.now(), "screen " + data)
                 root.sharing = data
-                if (data === "on" && root.find("desktop") < 0)
+                if ((data === "on" || data === "paused") && root.find("desktop") < 0)
                     root.videoTile("desktop", root.nickname, true)
                 if (data === "off")
                     root.remove("desktop")

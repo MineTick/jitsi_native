@@ -342,6 +342,7 @@ Item {
             Layout.alignment: Qt.AlignHCenter
             DeviceControls { session: root.session }
             IconButton {
+                objectName: "shareScreen"
                 readonly property bool active: root.session.sharing !== "off"
                 enabled: active || !root.session.reconnecting
                 iconName: "screen"
@@ -354,6 +355,17 @@ Item {
                     else
                         root.session.backend.share(!active)
                 }
+            }
+            IconButton {
+                objectName: "pauseScreen"
+                readonly property bool paused: root.session.sharing === "paused"
+                visible: paused || root.session.sharing === "on"
+                iconName: paused ? "play" : "pause"
+                iconColor: paused ? "#040404" : "white"
+                backgroundColor: paused ? "#ffd600" : hovered ? "#525252" : "#292929"
+                text: paused ? qsTr("Продолжить показ экрана\nНа паузе участники видят последний кадр")
+                             : qsTr("Приостановить показ экрана")
+                onClicked: root.session.backend.pause_screen(!paused)
             }
             ScreenQuality { session: root.session }
             IconButton {
