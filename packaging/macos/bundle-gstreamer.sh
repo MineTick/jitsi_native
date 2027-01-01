@@ -17,24 +17,24 @@ modules=(
     applemedia videoconvertscale videorate videoparsersbad videotestsrc
     vpx x264 openh264 libav
 )
-set --
+files=()
 for module in "${modules[@]}"; do
-    set -- "$@" "$gst/lib/gstreamer-1.0/libgst$module.dylib"
+    files+=("$gst/lib/gstreamer-1.0/libgst$module.dylib")
 done
-cp "$@" "$plugins/"
+cp "${files[@]}" "$plugins/"
 
 # Follow the SDK's versioned install names, including indirect dependencies.
-set -- "$@" "$contents/MacOS/jitsi-native" "$bundle/$scanner"
+files+=("$contents/MacOS/jitsi-native" "$bundle/$scanner")
 while true; do
-    deps=$(otool -arch x86_64 -L "$@" |
-        awk '$1 ~ /^@rpath\/[^/]+\.dylib$/ { print $1 }' | sort -u)
-    set --
+    deps=$(otool -arch x86_64 -L "${files[@]}" |
+        awk '$1 ~ /^@rpath\/[^\/]+\.dylib$/ { print $1 }' | sort -u)
+    files=()
     while IFS= read -r path; do
         lib=${path#@rpath/}
         # otool -L also lists each dylib's own install name.
         [[ -z "$lib" || -f "$bundle/lib/$lib" || -f "$plugins/$lib" ]] && continue
-        set -- "$@" "$gst/lib/$lib"
+        files+=("$gst/lib/$lib")
     done <<< "$deps"
-    [[ $# -gt 0 ]] || break
-    cp -L "$@" "$bundle/lib/"
+    (( ${#files[@]} )) || break
+    cp -L "${files[@]}" "$bundle/lib/"
 done
