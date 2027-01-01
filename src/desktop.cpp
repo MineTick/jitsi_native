@@ -12,6 +12,7 @@
 #include <QQuickImageProvider>
 #include <QQuickWindow>
 #include <QSaveFile>
+#include <QScreen>
 #include <QStandardPaths>
 #include <QStyleHints>
 #include <QTimer>
@@ -154,12 +155,37 @@ static void setupEmojiFont() {
 #endif
 }
 
+static constexpr bool differentRefreshRates(qreal a, qreal b) {
+  return qRound(a) != qRound(b);
+}
+
+static_assert(!differentRefreshRates(59.94, 60));
+static_assert(differentRefreshRates(99.94, 200));
+
+static void configureAnimationDriver() {
+  const auto screens = QGuiApplication::screens();
+  if (screens.size() < 2 ||
+      qEnvironmentVariableIsSet("QSG_USE_SIMPLE_ANIMATION_DRIVER") ||
+      qEnvironmentVariableIsSet("QSG_FIXED_ANIMATION_STEP"))
+    return;
+
+  // Qt Quick can use the primary screen's frame interval on other screens
+  const auto hz = screens.first()->refreshRate();
+  for (const auto *screen : screens) {
+    if (differentRefreshRates(hz, screen->refreshRate())) {
+      qputenv("QSG_USE_SIMPLE_ANIMATION_DRIVER", "1");
+      return;
+    }
+  }
+}
+
 int run_desktop(bool check) {
   static int argc = 1;
   static char name[] = "jitsi-native";
   static char *argv[] = {name, nullptr};
   QGuiApplication::setDesktopFileName(name);
   QGuiApplication app(argc, argv);
+  configureAnimationDriver();
 #ifdef JITSI_WAYLAND_PIP
   auto pip = install_pip(app);
 #endif
