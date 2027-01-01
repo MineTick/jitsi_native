@@ -87,6 +87,51 @@ Item {
             compare(toast().message, "Лог связи скопирован")
         }
 
+        function test_saveDiagnostics_data() {
+            return [{tag: "meeting", leave: false}, {tag: "lobby", leave: true}]
+        }
+
+        function test_saveDiagnostics(data) {
+            const picker = {
+                visible: false,
+                opens: 0,
+                open() {
+                    ++picker.opens
+                    picker.visible = true
+                }
+            }
+            compare(win.logFile, findChild(win, "diagnosticsFile"))
+            win.logFile = picker
+            stub.update("joined", "demo")
+            tryCompare(win, "meetingProgress", 1)
+            const tools = findChild(win.contentItem, "meetingTools")
+            const session = tools.session
+            stub.update("status", "В комнате")
+            let save
+            if (data.leave) {
+                stub.update("end", "")
+                tryCompare(win, "meetingProgress", 0)
+                save = findChild(win.contentItem, "saveLastDiagnostics")
+            } else {
+                tools.click()
+                save = findChild(tools, "saveDiagnostics")
+            }
+            tryVerify(() => save.visible && save.enabled)
+            const snapshot = session.diagnosticText()
+            compare(picker.opens, 0)
+            save.click()
+            compare(picker.opens, 1)
+            compare(picker.snapshot, snapshot)
+            verify(picker.selectedFile.toString().endsWith(".txt"))
+
+            picker.selectedFile = "file:///tmp/selected.txt"
+            session.diagnostics = session.diagnostics.concat("new line")
+            save.click()
+            compare(picker.opens, 1)
+            compare(picker.snapshot, snapshot)
+            compare(picker.selectedFile, "file:///tmp/selected.txt")
+        }
+
         function test_diagnosticsDialogResult() {
             const dialog = findChild(win, "diagnosticsFile")
             verify(!!dialog && !dialog.visible)

@@ -33,15 +33,15 @@ ClientWindow {
         onWarning: message => notices.show(message, "alert")
         onNotice: message => notices.show(message, "check")
         onSaveDiagnosticsRequested: (destination, snapshot) => {
-            if (logFile.visible)
+            const dialog = root.logFile
+            if (dialog.visible)
                 return
-            logFile.snapshot = snapshot
-            logFile.selectedFile = destination
-            logFile.open()
+            dialog.snapshot = snapshot
+            dialog.selectedFile = destination
+            dialog.open()
         }
     }
-    Dialogs.FileDialog {
-        id: logFile
+    property var logFile: Dialogs.FileDialog {
         objectName: "diagnosticsFile"
         property string snapshot
         parentWindow: root
