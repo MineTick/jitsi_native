@@ -28,7 +28,7 @@ app="$work/image/Jitsi Native.app"
 contents="$app/Contents"
 bin="$contents/MacOS/jitsi-native"
 bundle="$contents/Resources/gstreamer"
-mkdir -p "$contents/MacOS" "$bundle/lib" "$bundle/libexec"
+mkdir -p "$contents/MacOS" "$contents/Resources"
 cp packaging/macos/Info.plist "$contents"
 cp "$CARGO_TARGET_DIR/$target/release/jitsi-native" "$bin"
 version=$(DYLD_FRAMEWORK_PATH="$(qmake -query QT_INSTALL_LIBS)" DYLD_LIBRARY_PATH="$gst/lib" "$bin" --version)
@@ -57,12 +57,7 @@ cp "$plugins/imageformats/libqsvg.dylib" "$contents/PlugIns/imageformats/"
 macdeployqt "$app" -qmldir="$PWD/qml" -no-strip -verbose=2
 
 echo "[$(date -u +%T)] Bundling GStreamer"
-# GStreamer resolves plugins and its scanner relative to libgstreamer
-cp -RP "$gst/lib/"*.dylib "$bundle/lib/"
-rsync -a --include='*.dylib' --include='*.so' --exclude='*' \
-    "$gst/lib/gstreamer-1.0/" "$bundle/lib/gstreamer-1.0/"
-mkdir -p "$bundle/libexec/gstreamer-1.0"
-cp "$gst/libexec/gstreamer-1.0/gst-plugin-scanner" "$bundle/libexec/gstreamer-1.0/"
+bash packaging/macos/bundle-gstreamer.sh "$gst" "$contents"
 if [[ -d "$gst/share/licenses" ]]; then
     ditto "$gst/share/licenses" "$bundle/licenses"
 fi
