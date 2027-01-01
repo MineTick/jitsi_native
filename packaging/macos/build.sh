@@ -56,6 +56,15 @@ mkdir -p "$contents/PlugIns/imageformats"
 cp "$plugins/imageformats/libqsvg.dylib" "$contents/PlugIns/imageformats/"
 macdeployqt "$app" -qmldir="$PWD/qml" -no-strip -verbose=2
 
+# QGuiApplication uses Qt Quick. The macOS style also imports Fusion and iOS.impl.
+mv "$contents"/Frameworks/Qt{Widgets,Sql,QmlLocalStorage}.framework \
+    "$contents"/PlugIns/{styles,sqldrivers,quick/libqmllocalstorageplugin.dylib} \
+    "$contents/Resources/qml/QtQuick/LocalStorage" "$work/"
+mv "$contents"/Frameworks/QtQuickControls2{FluentWinUI3,Imagine,Material,Universal}*.framework \
+    "$contents"/PlugIns/quick/libqtquickcontrols2{fluentwinui3,imagine,material,universal}style*plugin.dylib \
+    "$contents"/Resources/qml/QtQuick/Controls/{FluentWinUI3,Imagine,Material,Universal} \
+    "$contents"/Resources/qml/QtQuick/Dialogs/quickimpl/qml/+{Imagine,Material,Universal} "$work/"
+
 # Qt uses AVFoundation for camera previews. Calls keep GStreamer's own FFmpeg.
 media_plugins="$contents/PlugIns/multimedia"
 test -f "$media_plugins/libdarwinmediaplugin.dylib"
@@ -157,6 +166,7 @@ if ! kill "$pid" 2>/dev/null; then
 fi
 wait "$pid" || [[ $? == 143 ]]
 grep -F '/Jitsi Native.app/Contents/Frameworks/QtCore.framework/' "$work/startup.log"
+grep -F '/Jitsi Native.app/Contents/Frameworks/QtQuickControls2MacOSStyleImpl.framework/' "$work/startup.log"
 grep -F '/Jitsi Native.app/Contents/Resources/gstreamer/lib/libgstreamer' "$work/startup.log"
 
 wait "$image_build"
