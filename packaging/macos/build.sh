@@ -156,19 +156,28 @@ echo "[$(date -u +%T)] Creating the disk image"
 ln -s /Applications "$work/image/Applications"
 dmg=Jitsi-Native-Monterey-x86_64.dmg
 hdiutil create -volname "Jitsi Native" -srcfolder "$work/image" -format ULMO "$work/$dmg"
+du -sk "$bundle" "$app"
+stat -f '%N: %z bytes' "$work/$dmg"
 hdiutil verify "$work/$dmg"
 echo "[$(date -u +%T)] Checking the mounted disk image"
 (
     mountpoint="$work/mounted"
+    detach_test_image() {
+        local status disk
+        hdiutil detach "$mountpoint" && return 0
+        status=$?
+        [[ $status == 16 ]] || return "$status"
+        # EBUSY can leave the image attached after its volume has unmounted.
+        disk=$(plutil -extract system-entities.0.dev-entry raw "$work/mount.plist")
+        hdiutil detach -force "$disk"
+    }
     mkdir "$mountpoint"
-    hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" "$work/$dmg"
-    trap 'hdiutil detach "$mountpoint"' EXIT
+    hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" -plist "$work/$dmg" >"$work/mount.plist"
+    trap detach_test_image EXIT
     installed="$mountpoint/Jitsi Native.app"
     codesign --verify --deep --strict "$installed"
     [[ $(env -i HOME="$work/home" PATH=/usr/bin:/bin "$installed/Contents/MacOS/jitsi-native" --version) == "$version" ]]
 )
-du -sk "$bundle" "$app"
-stat -f '%N: %z bytes' "$work/$dmg"
 wait "$test_run"
 mv "$work/$dmg" "target/$dmg"
 printf 'Приложение %s\nОбраз %s\n' "$app" "$PWD/target/$dmg"
