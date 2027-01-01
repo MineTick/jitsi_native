@@ -9,7 +9,7 @@ Rectangle {
     signal options(string key)
     signal closed()
     radius: 14
-    color: "#141414"
+    color: Theme.surface
 
     ColumnLayout {
         anchors.fill: parent
@@ -56,12 +56,12 @@ Rectangle {
                 padding: 6
                 onClicked: root.options(model.key)
                 background: Rectangle {
-                    color: row.hovered || row.visualFocus ? "#292929" : "transparent"
+                    color: row.hovered || row.visualFocus ? Theme.backgroundTertiary : "transparent"
                     radius: 9
-                    Behavior on color { Tween { ms: 120 } }
+                    Behavior on color { Tween {} }
                 }
                 contentItem: RowLayout {
-                    spacing: 8
+                    spacing: Theme.spacingS
                     Avatar { name: row.title; Layout.preferredWidth: 36; Layout.preferredHeight: 36 }
                     ColumnLayout {
                         spacing: 2

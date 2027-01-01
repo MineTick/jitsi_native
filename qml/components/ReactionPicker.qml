@@ -33,24 +33,14 @@ Popup {
     focus: true
     opacity: Math.min(1, reveal * 2)
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-    Behavior on progress {
-        enabled: root.visible
-        MenuReveal { ms: 210 }
-    }
+    Theme.SmoothToggle on progress { enabled: root.visible }
     background: Rectangle { radius: 16; color: "#222326"; border.color: "#484b54" }
-    enter: Transition { MenuReveal { target: root; property: "reveal"; to: 1 } }
-    exit: Transition { MenuReveal { target: root; property: "reveal"; to: 0 } }
+    enter: Transition { Theme.Smooth { target: root; property: "reveal"; to: 1 } }
+    exit: Transition { Theme.Smooth { target: root; property: "reveal"; to: 0; duration: Theme.durationDismiss } }
     onClosed: {
         variants.close()
         reactions = null
         expanded = false
-    }
-
-    // Keep the reveal reversible like Chromatic's SortControl
-    component MenuReveal: Tween {
-        ms: 150
-        easing.type: Easing.BezierSpline
-        easing.bezierCurve: [0.25, 0, 0.25, 0, 0.5, 0.5, 0.75, 1, 0.75, 1, 1, 1]
     }
 
     function show(button, messageId, list) {
@@ -137,12 +127,12 @@ Popup {
         focus: true
         background: Rectangle { radius: 17; color: "#34363d"; border.color: "#616471" }
         enter: Transition {
-            MenuReveal { property: "opacity"; from: 0; to: 1 }
-            MenuReveal { property: "scale"; from: 0.9; to: 1 }
+            Theme.Smooth { property: "opacity"; from: 0; to: 1 }
+            Theme.Smooth { property: "scale"; from: 0.9; to: 1 }
         }
         exit: Transition {
-            MenuReveal { property: "opacity"; to: 0; ms: 115 }
-            MenuReveal { property: "scale"; to: 0.95; ms: 115 }
+            Theme.Smooth { property: "opacity"; to: 0; duration: Theme.durationDismiss }
+            Theme.Smooth { property: "scale"; to: 0.95; duration: Theme.durationDismiss }
         }
         onClosed: options = []
         function show(button, items) {

@@ -14,7 +14,7 @@ Rectangle {
     signal moveChat()
     signal openLink(string url)
     radius: 14
-    color: "#141414"
+    color: Theme.surface
 
     component Quote: Label {
         color: "#bdd5ff"
@@ -71,7 +71,7 @@ Rectangle {
                 objectName: "moveChat"
                 text: root.detached ? qsTr("Вернуть чат во встречу") : qsTr("Открыть чат в отдельном окне")
                 iconName: "detach"
-                iconSize: 20
+                iconSize: Theme.iconSizeS
                 rotation: root.detached ? 180 : 0
                 onClicked: {
                     picker.close()
@@ -95,10 +95,10 @@ Rectangle {
             Layout.fillHeight: true
             onCountChanged: Qt.callLater(positionViewAtEnd)
             onMovementStarted: reveal.stop()
-            Tween { id: reveal; target: timeline; property: "contentY"; ms: 185 }
+            Tween { id: reveal; target: timeline; property: "contentY"; duration: Theme.durationReveal }
             add: Transition {
-                Tween { property: "opacity"; from: 0; to: 1; ms: 180 }
-                Tween { property: "scale"; from: 0.97; to: 1 }
+                Tween { property: "opacity"; from: 0; to: 1; duration: Theme.durationReveal }
+                Tween { property: "scale"; from: 0.97; to: 1; duration: Theme.durationReveal }
             }
             delegate: Column {
                 id: row
@@ -115,7 +115,7 @@ Rectangle {
                 }
                 RowLayout {
                     width: parent.width
-                    spacing: 8
+                    spacing: Theme.spacingS
                     Avatar { name: author.text; Layout.preferredWidth: 30; Layout.preferredHeight: 30 }
                     Label {
                         id: author
@@ -290,7 +290,7 @@ Rectangle {
                                         return names.join(", ") + (badge.mine ? "\n" + qsTr("Нажмите, чтобы снять реакцию") : "")
                                     }
                                 }
-                                background: Rectangle { radius: 8; color: "#383838" }
+                                background: Rectangle { radius: Theme.radiusL; color: "#383838" }
                             }
                         }
                     }
@@ -320,8 +320,8 @@ Rectangle {
             visible: !!root.session.chatReply
             Quote {
                 objectName: "replyDraft"
-                Layout.fillWidth: true
                 text: root.session.chatReply?.quote || ""
+                Layout.fillWidth: true
             }
             IconButton {
                 objectName: "cancelReply"
@@ -335,11 +335,12 @@ Rectangle {
             Image {
                 id: imageDraft
                 objectName: "imageDraft"
-                Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(110, root.height * 0.2)
+                sourceSize: Qt.size(width * Screen.devicePixelRatio, height * Screen.devicePixelRatio)
                 source: root.session.imageDraft
                 fillMode: Image.PreserveAspectFit
                 cache: false
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(110, root.height * 0.2)
                 Accessible.name: qsTr("Изображение из буфера обмена")
             }
             IconButton {
@@ -352,7 +353,7 @@ Rectangle {
                 objectName: "sendImage"
                 text: qsTr("Отправить изображение")
                 iconName: "send"
-                backgroundColor: enabled ? "#246fe5" : "#525252"
+                backgroundColor: enabled ? Theme.accentHover : Theme.controlHover
                 enabled: imageDraft.status === Image.Ready && root.session.filesReady
                     && !root.session.fileBusy && !root.session.reconnecting
                 onClicked: root.finishImage(true)

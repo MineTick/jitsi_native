@@ -12,7 +12,7 @@ AbstractButton {
     implicitHeight: count ? 36 : 50
     scale: down ? 0.9 : hovered ? 1.06 : 1
     Accessible.description: mine ? qsTr("Снять реакцию") : ""
-    Behavior on scale { Tween { ms: 110 } }
+    Behavior on scale { Theme.QuickFeedback {} }
     Row {
         id: symbols
         anchors.centerIn: parent
@@ -32,8 +32,8 @@ AbstractButton {
     }
     background: Rectangle {
         radius: height / 2
-        color: root.mine ? "#193b68" : root.hovered ? "#434343" : root.count ? "#292929" : "transparent"
+        color: root.mine ? "#193b68" : root.hovered ? "#434343" : root.count ? Theme.backgroundTertiary : "transparent"
         border.color: root.visualFocus ? "white" : root.mine ? "#589bff" : "transparent"
-        Behavior on color { Tween { ms: 110 } }
+        Behavior on color { Tween {} }
     }
 }

@@ -22,7 +22,7 @@ Rectangle {
             sum += letter.codePointAt(0)
         return palette[sum % palette.length]
     }
-    Behavior on color { Tween { ms: 150 } }
+    Behavior on color { Tween { duration: Theme.durationPalette } }
     Text {
         id: initials
         anchors.centerIn: parent
@@ -33,7 +33,7 @@ Rectangle {
         text: root.letters
         opacity: text ? 1 : 0
         scale: 0.85 + opacity * 0.15
-        Behavior on opacity { Tween { ms: 150 } }
+        Behavior on opacity { Tween {} }
     }
     Glyph {
         name: "person"

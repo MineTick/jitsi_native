@@ -37,7 +37,7 @@ PanelDialog {
     contentItem: ColumnLayout {
         spacing: 10
         RowLayout {
-            spacing: 12
+            spacing: Theme.spacingM
             Avatar {
                 name: root.displayTitle
                 visible: !root.all
@@ -100,7 +100,7 @@ PanelDialog {
                         height: parent.height
                         radius: 3
                         color: volume.value > 100 ? "#ffd478" : "#79adff"
-                        Behavior on color { Tween { ms: 120 } }
+                        Behavior on color { Tween {} }
                     }
                 }
                 Accessible.name: qsTr("Громкость участника")
@@ -177,7 +177,7 @@ PanelDialog {
                     readonly property var limits: [-1, 0, 180, 360, 720, 900, 1080]
                     model: [qsTr("По умолчанию"), qsTr("Не получать"), "180p", "360p", "720p", "900p", "1080p"]
                     currentIndex: limits.indexOf(root.person?.limit ?? -1)
-                    palette { buttonText: "white"; dark: "#bcb9ee"; window: "#242428"; text: "white"; highlight: "#246fe5" }
+                    palette { buttonText: "white"; dark: "#bcb9ee"; window: "#242428"; text: "white"; highlight: Theme.accentHover }
                     background: Rectangle {
                         radius: 10
                         color: quality.hovered ? "#333651" : "#292c44"
