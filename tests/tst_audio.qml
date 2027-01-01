@@ -23,13 +23,14 @@ TestCase {
         property bool red: false
         property bool echoCancel: false
         property bool noiseSuppression: false
+        property bool autoMic: false
         property string failure
         signal update(string kind, string data)
 
         function audio_devices() {
             update("audio", JSON.stringify({
                 input: mic, output: speaker, sounds, chatSounds,
-                bitrate, stereo, red, echoCancel, noiseSuppression,
+                bitrate, stereo, red, echoCancel, noiseSuppression, autoMic,
                 inputs: [{id: "usb-mic", name: "USB"}],
                 outputs: [{id: "usb", name: "USB"}, {id: "bt", name: "Bluetooth"}]
             }))
@@ -47,6 +48,7 @@ TestCase {
             red = features.includes("red")
             echoCancel = features.includes("echoCancel")
             noiseSuppression = features.includes("noiseSuppression")
+            autoMic = features.includes("autoMic")
             return ""
         }
     }
@@ -66,8 +68,11 @@ TestCase {
         dialog.height = 320
         const viewport = dialog.contentItem
         tryVerify(() => viewport.contentHeight > viewport.height)
+        const top = save.mapToItem(viewport, 0, 0).y
+        verify(top >= viewport.height)
         viewport.contentY = viewport.contentHeight - viewport.height
-        compare(save.mapToItem(viewport, 0, save.height).y <= viewport.height, true)
+        compare(save.mapToItem(viewport, 0, 0).y, top)
+        verify(save.mapToItem(dialog.parent, 0, save.height).y <= dialog.parent.height)
     }
 
     function test_opusSettings() {
@@ -119,6 +124,17 @@ TestCase {
         apply.click()
         compare(stub.echoCancel, false)
         compare(stub.noiseSuppression, true)
+    }
+
+    function test_autoMicOptIn() {
+        const dialog = createTemporaryObject(panel, root)
+        const toggle = findChild(dialog, "autoMic")
+        verify(!toggle.checked)
+        toggle.click()
+        findChild(dialog, "saveAudio").click()
+        verify(stub.autoMic)
+        const restored = createTemporaryObject(panel, root)
+        verify(findChild(restored, "autoMic").checked)
     }
 
     function test_failedSave() {

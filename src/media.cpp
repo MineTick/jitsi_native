@@ -59,6 +59,7 @@ struct Context {
   GstClockTime captureStart = GST_CLOCK_TIME_NONE;
   GstClockTime callStart = GST_CLOCK_TIME_NONE;
   GstClockTime keepUntil = 0;
+  std::atomic_bool micFailed{false};
   ~Context() { gst_clear_object(&source); }
   void send(const char *kind, const char *value = "") {
     (*events)->notify(kind, id, value);
@@ -100,18 +101,26 @@ void connect(GstElement *element, const char *signal, GCallback callback,
 }
 
 GstBusSyncReply bus(GstBus *, GstMessage *message, gpointer data) {
+  auto *ctx = static_cast<Context *>(data);
+  // An unplug can post both ERROR and EOS for the same microphone.
+  if (ctx->id == 0 &&
+      (GST_MESSAGE_TYPE(message) == GST_MESSAGE_ERROR ||
+       GST_MESSAGE_TYPE(message) == GST_MESSAGE_EOS) &&
+      ctx->micFailed.exchange(true)) {
+    gst_message_unref(message);
+    return GST_BUS_DROP;
+  }
   if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_ERROR) {
     GError *error = nullptr;
     gst_message_parse_error(message, &error, nullptr);
-    auto *ctx = static_cast<Context *>(data);
     ctx->send(ctx->id == 3 ? "error" : "device", error->message);
     g_error_free(error);
   } else if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_EOS) {
-    auto *ctx = static_cast<Context *>(data);
     if (ctx->id < 3)
       ctx->send("device", "Источник захвата отключён");
+    else if (ctx->id == 4)
+      ctx->send("device", "Устройство вывода отключено");
   } else if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_LATENCY) {
-    auto *ctx = static_cast<Context *>(data);
     if (ctx->id == 3)
       ctx->send("latency");
   }

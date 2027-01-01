@@ -8,7 +8,7 @@ PanelDialog {
     required property var session
     property bool loading: true
     property bool sending: false
-    readonly property bool compact: parent.height < 520
+    readonly property bool compact: parent.height < 620
     width: 468
     height: Math.min(implicitHeight, parent.height - 24)
     padding: compact ? 12 : 24
@@ -37,6 +37,7 @@ PanelDialog {
                 red.checked = !!list.red
                 echoCancel.checked = !!list.echoCancel
                 noiseSuppression.checked = !!list.noiseSuppression
+                autoMic.checked = !!list.autoMic
             }
             input.load(list.inputs, list.input)
             output.load(list.outputs, list.output)
@@ -226,6 +227,12 @@ PanelDialog {
         Label { visible: !root.sending; text: input.label; color: "#d0d1e4"; Layout.topMargin: 6 }
         Picker { id: input; visible: !root.sending; objectName: "audioInput"; label: qsTr("Микрофон"); glyph: "mic" }
         AudioSwitch {
+            id: autoMic
+            visible: !root.sending
+            objectName: "autoMic"
+            text: qsTr("Заменять отключённый микрофон системным")
+        }
+        AudioSwitch {
             id: sounds
             visible: !root.sending
             objectName: "entrySounds"
@@ -244,10 +251,15 @@ PanelDialog {
             text: qsTr("Не гасить экран во время звонка")
             checked: root.session.book.keepScreenOn
         }
+    }
+
+    footer: Item {
+        implicitHeight: actions.implicitHeight + root.padding
         RowLayout {
+            id: actions
+            x: root.padding
+            width: parent.width - 2 * x
             spacing: 8
-            Layout.fillWidth: true
-            Layout.topMargin: root.compact ? 2 : 10
             ActionButton {
                 flat: true
                 text: qsTr("Обновить")
@@ -268,7 +280,7 @@ PanelDialog {
                 text: qsTr("Сохранить")
                 enabled: !root.loading
                 onClicked: {
-                    const features = {stereo: stereo.checked, red: red.checked,
+                    const features = {stereo: stereo.checked, red: red.checked, autoMic: autoMic.checked,
                         echoCancel: echoCancel.checked, noiseSuppression: noiseSuppression.checked}
                     const error = root.session.backend.save_audio([input.currentValue, output.currentValue],
                         sounds.checked, chatSounds.checked, bitrate.currentValue,

@@ -9,6 +9,7 @@ pub mod ffi {
         red: bool,
         echo_cancel: bool,
         noise_suppression: bool,
+        auto_mic: bool,
     }
 
     struct AudioChange {

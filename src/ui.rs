@@ -55,6 +55,8 @@ pub mod ffi {
         #[qinvokable]
         fn restart_output(self: &Conference);
         #[qinvokable]
+        fn input_lost(self: &Conference);
+        #[qinvokable]
         fn save_audio(
             self: &Conference,
             devices: &QStringList,
@@ -105,6 +107,7 @@ pub enum Command {
     Hand(bool),
     Devices(bool, bool),
     Audio(crate::media::ffi::AudioChange),
+    InputLost,
     Share(bool),
     Quality(u32),
     Mix(String, u32, bool),
@@ -328,6 +331,12 @@ impl ffi::Conference {
         }
     }
 
+    fn input_lost(&self) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Command::InputLost);
+        }
+    }
+
     fn audio_devices(&self) {
         let thread = self.qt_thread();
         std::thread::spawn(move || {
@@ -356,6 +365,7 @@ impl ffi::Conference {
             red: enabled("red"),
             echo_cancel: enabled("echoCancel"),
             noise_suppression: enabled("noiseSuppression"),
+            auto_mic: enabled("autoMic"),
         };
         match crate::media::ffi::save_audio_devices(
             &input.to_string(),

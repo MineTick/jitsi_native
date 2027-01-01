@@ -471,6 +471,7 @@ struct Room<'a> {
     focus_user: String,
     focus_muc: String,
     room_check_at: Instant,
+    mic_retry_at: Instant,
     room_ping: Option<(String, bool)>,
     check_time_on_first_peer: bool,
     files: files::Sharing,
@@ -520,6 +521,7 @@ impl<'a> Room<'a> {
             focus_user: String::new(),
             focus_muc: String::new(),
             room_check_at: after(8),
+            mic_retry_at: Instant::now(),
             room_ping: None,
             check_time_on_first_peer: false,
             files: files::Sharing::default(),
@@ -1035,6 +1037,7 @@ impl<'a> Room<'a> {
 
     fn audio(&mut self, change: ffi::AudioChange, options: ffi::AudioOptions) -> Result<()> {
         // Keep the negotiated Opus settings through media restarts.
+        self.join.audio.auto_mic = options.auto_mic;
         if let Some(call) = &mut self.call {
             call.peer.pin_mut().update_audio(change);
         }
@@ -1056,6 +1059,35 @@ impl<'a> Room<'a> {
             }
         }
         Ok(())
+    }
+
+    fn input_lost(&mut self, failed: bool) -> Result<()> {
+        if !self.join.mic {
+            return Ok(());
+        }
+        if self.join.audio.auto_mic {
+            if Instant::now() >= self.mic_retry_at {
+                self.mic_retry_at = after(5);
+                if let Some(call) = &mut self.call {
+                    call.peer.pin_mut().capture(false, false)?;
+                }
+                emit(
+                    self.window,
+                    "warning",
+                    "Микрофон отключён. Переключаемся на системный.",
+                );
+                return self.devices(true, self.join.camera);
+            }
+            if !failed {
+                return Ok(());
+            }
+        }
+        emit(
+            self.window,
+            "warning",
+            "Микрофон недоступен. Передача звука выключена.",
+        );
+        self.devices(false, self.join.camera)
     }
 
     fn devices(&mut self, mic: bool, camera: bool) -> Result<()> {
@@ -2761,28 +2793,18 @@ impl<'a> Room<'a> {
                 emit(self.window, "frame", json!([key, id]).to_string());
             }
             "audio-warning" => emit(self.window, "warning", event.value),
-            "device" if event.id == 4 => emit(
-                self.window,
-                "warning",
-                format!("Вывод звука: {}", event.value),
-            ),
-            "device" => {
-                emit(
-                    self.window,
-                    if event.id == 1 {
-                        "camera-error"
-                    } else {
-                        "warning"
-                    },
-                    event.value,
-                );
-                if event.id == 2 {
-                    return self.stop_screen();
-                }
-                self.devices(
-                    self.join.mic && event.id != 0,
-                    self.join.camera && event.id != 1,
-                )?;
+            "device" if event.id == 4 => emit(self.window, "output-error", event.value),
+            "device" if event.id == 0 => {
+                emit(self.window, "input-error", event.value);
+                return self.input_lost(true);
+            }
+            "device" if event.id == 1 => {
+                emit(self.window, "camera-error", event.value);
+                self.devices(self.join.mic, false)?;
+            }
+            "device" if event.id == 2 => {
+                emit(self.window, "warning", event.value);
+                return self.stop_screen();
             }
             "error" => bail!("{}", event.value),
             _ => {}
@@ -3038,6 +3060,7 @@ async fn serve(
                 Some(Command::Moderate(action,key))=>room.moderate(&action,&key)?,
                 Some(Command::Hand(up))=>room.raise_hand(up)?,
                 Some(Command::Audio(change))=>room.audio(change, ffi::audio_options())?,
+                Some(Command::InputLost)=>room.input_lost(false)?,
                 Some(Command::Chat(text)) if !text.trim().is_empty()=> {
                     send(&room.tx,format!("<message xmlns='jabber:client' type='groupchat' to='{}' id='{:x}'><body>{}</body></message>",server.jid(),fastrand::u64(..),escape(text.trim())))?;
                 }
@@ -3763,6 +3786,59 @@ mod tests {
         room.stage = Stage::Room;
         room.focus_muc = format!("{}/focus", server.jid());
         (room, out)
+    }
+
+    #[tokio::test]
+    async fn output_failure_reaches_recovery_without_changing_capture() -> Result<()> {
+        let server = meeting_server()?;
+        let (window, updates) = observe(&["output-error", "devices"]);
+        let (mut room, _out) = incoming_call(&server)?;
+        room.window = &window;
+        room.media(Event {
+            kind: "device".into(),
+            id: 4,
+            value: "speaker lost".into(),
+        })?;
+        assert_eq!(updates.try_recv()?, "speaker lost");
+        assert!(updates.try_recv().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn live_audio_keeps_codec_and_never_unmutes() -> Result<()> {
+        let server = meeting_server()?;
+        let (mut room, _out) = joined(&server);
+        room.join.audio.bitrate = 96000;
+        room.audio(
+            ffi::AudioChange {
+                input: false,
+                output: false,
+            },
+            ffi::AudioOptions {
+                bitrate: 192000,
+                red: true,
+                stereo: true,
+                noise_suppression: true,
+                echo_cancel: true,
+                auto_mic: true,
+            },
+        )?;
+        let audio = room.join.audio;
+        assert!(audio.noise_suppression && audio.echo_cancel);
+        assert!(!audio.red && !audio.stereo);
+        assert_eq!(audio.bitrate, 96000);
+        room.input_lost(false)?;
+        assert!(!room.join.mic);
+        room.join.mic = true;
+        room.input_lost(false)?;
+        assert!(room.join.mic);
+        room.input_lost(true)?;
+        assert!(!room.join.mic);
+        room.join.audio.auto_mic = false;
+        room.join.mic = true;
+        room.input_lost(false)?;
+        assert!(!room.join.mic);
+        Ok(())
     }
 
     fn incoming_call(server: &Instance) -> Result<(Room<'_>, mpsc::UnboundedReceiver<Packet>)> {

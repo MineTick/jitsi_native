@@ -363,6 +363,14 @@ Item {
                 break
             case "warning": root.warning(data); break
             case "diagnostic": root.recordDiagnostic(Date.now(), data); break
+            case "output-error":
+                root.recordDiagnostic(Date.now(), "audio output-error")
+                root.warning(qsTr("Вывод звука: %1").arg(data))
+                break
+            case "input-error":
+                root.recordDiagnostic(Date.now(), "audio input-error")
+                root.warning(qsTr("Микрофон: %1").arg(data))
+                break
             case "snapshot": root.notice(qsTr("Кадр сохранён · %1").arg(data)); break
             case "codec": root.codec = JSON.parse(data); break
             case "stats": root.statistics(JSON.parse(data)); break
