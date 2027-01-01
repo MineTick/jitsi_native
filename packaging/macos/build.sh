@@ -105,7 +105,15 @@ codesign --verify --deep --strict "$app"
 echo "[$(date -u +%T)] Creating the disk image"
 ln -s /Applications "$work/image/Applications"
 dmg=Jitsi-Native-Monterey-x86_64.dmg
-hdiutil create -volname "Jitsi Native" -srcfolder "$work/image" -format ULMO "$work/$dmg" &
+(
+    args=(-volname "Jitsi Native" -srcfolder "$work/image" -fs HFS+ -format ULMO)
+    LC_ALL=C hdiutil create "${args[@]}" "$work/$dmg" 2>&1 | tee "$work/create.log" && exit 0
+    status=$?
+    # A busy temporary volume makes hdiutil create return 1, not EBUSY.
+    grep -Fq "Resource busy" "$work/create.log" || exit "$status"
+    sleep 2
+    hdiutil create -ov "${args[@]}" "$work/$dmg"
+) &
 image_build=$!
 
 # Ignore Qt and GStreamer search paths inherited from the build environment
