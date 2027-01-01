@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls.Basic
-import QtQuick.Dialogs as Dialogs
 import QtTest
 
 Item {
@@ -24,6 +23,11 @@ Item {
         property int restarts: 0
         function restart_output() { ++restarts }
         property string copied
+        property string saved
+        function save_diagnostics(path, text) {
+            saved = text
+            return path.endsWith(".txt")
+        }
         function copy_diagnostics(text) { copied = text }
         signal update(string kind, string data)
         function stats() {}
@@ -38,6 +42,7 @@ Item {
         when: windowShown
 
         function init() {
+            stub.saved = ""
             // noqa: LDR-2 - the lowercase application entry point is not an importable QML type
             const comp = Qt.createComponent(Qt.resolvedUrl("../qml/main.qml"))
             tryCompare(comp, "status", Component.Ready)
@@ -72,11 +77,7 @@ Item {
             verify(copy.visible && copy.enabled)
             verify(save.visible && save.enabled)
             const dialog = findChild(win, "diagnosticsFile")
-            dialog.options |= Dialogs.FileDialog.DontUseNativeDialog
-            mouseClick(save)
-            tryVerify(() => dialog.visible)
-            verify(dialog.snapshot.includes("В комнате"))
-            dialog.reject()
+            verify(!!dialog && !dialog.visible)
             compare(dialog.snapshot, "")
             verify(!toast())
             mouseClick(copy)
@@ -84,6 +85,23 @@ Item {
             verify(!stub.copied.includes("demo"))
             tryVerify(() => !!toast())
             compare(toast().message, "Лог связи скопирован")
+        }
+
+        function test_diagnosticsDialogResult() {
+            const dialog = findChild(win, "diagnosticsFile")
+            verify(!!dialog && !dialog.visible)
+            dialog.snapshot = "cancelled"
+            dialog.rejected()
+            compare(dialog.snapshot, "")
+            compare(stub.saved, "")
+            verify(!toast())
+            dialog.snapshot = "snapshot"
+            dialog.selectedFile = "file:///tmp/jitsi-test.txt"
+            dialog.accepted()
+            compare(stub.saved, "snapshot")
+            compare(dialog.snapshot, "")
+            tryVerify(() => !!toast())
+            compare(toast().message, "Лог связи сохранён")
         }
 
         function test_audioRetryStopsOnLeave() {

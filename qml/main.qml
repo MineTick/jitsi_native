@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs as Dialogs
 import QtMultimedia
 import "components"
 
@@ -31,6 +32,30 @@ ClientWindow {
         onCameraError: message => notices.show(message || qsTr("Камера недоступна"), "hidden")
         onWarning: message => notices.show(message, "alert")
         onNotice: message => notices.show(message, "check")
+        onSaveDiagnosticsRequested: (destination, snapshot) => {
+            if (logFile.visible)
+                return
+            logFile.snapshot = snapshot
+            logFile.selectedFile = destination
+            logFile.open()
+        }
+    }
+    Dialogs.FileDialog {
+        id: logFile
+        objectName: "diagnosticsFile"
+        property string snapshot
+        parentWindow: root
+        title: qsTr("Сохранить лог связи")
+        fileMode: Dialogs.FileDialog.SaveFile
+        defaultSuffix: "txt"
+        onAccepted: {
+            if (root.backend.save_diagnostics(selectedFile.toString(), snapshot))
+                callState.notice(qsTr("Лог связи сохранён"))
+            else
+                callState.warning(qsTr("Не удалось сохранить лог связи"))
+            snapshot = ""
+        }
+        onRejected: snapshot = ""
     }
     Loader {
         id: audio

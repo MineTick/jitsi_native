@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Dialogs as Dialogs
 import QtTest
 import "../qml"
 
@@ -17,6 +16,8 @@ Item {
             height: root.height
             session: Session {
                 parent: joinView
+                property string requestedLog
+                onSaveDiagnosticsRequested: (file, snapshot) => requestedLog = snapshot
                 backend: QtObject {
                     signal update(string kind, string data)
                     property string copied
@@ -48,12 +49,9 @@ Item {
             verify(log.includes("Загрузка настроек") && log.includes("Подключение к XMPP"))
             verify(log.includes("join-failed"))
             verify(!/Иван|secret|demo|private|meet\.example/.test(log))
-            const dialog = findChild(room, "diagnosticsFile")
-            dialog.options |= Dialogs.FileDialog.DontUseNativeDialog
+            compare(room.requestedLog, "")
             save.click()
-            tryVerify(() => dialog.visible)
-            compare(dialog.snapshot, log)
-            dialog.reject()
+            compare(room.requestedLog, log)
             room.join("https://meet.example/other", "Иван", "")
             room.backend.update("status", "Вход в комнату...")
             room.backend.update("joined", "other")

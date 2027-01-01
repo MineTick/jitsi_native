@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Dialogs as Dialogs
 import QtTest
 import QtCore
 import "../qml"
@@ -17,16 +16,11 @@ Item {
         property string reaction
         property int chimes
         property string copied
-        property string saved
         property string copiedCode
         property int reentries
         function room_link(address, name) { return address.split(/[?#]/)[0] }
         function copy_link(address, code) { copied = address; copiedCode = code }
         function rejoin() { ++reentries }
-        function save_diagnostics(path, text) {
-            saved = text
-            return path.toString().endsWith(".txt")
-        }
         property int polls
         property var rttChanges
         function share_rtt(enabled) { rttChanges.push(enabled) }
@@ -43,6 +37,7 @@ Item {
     }
     Session { id: room; backend: stub }
     SignalSpy { id: warnings; target: room; signalName: "warning" }
+    SignalSpy { id: saveRequests; target: room; signalName: "saveDiagnosticsRequested" }
     Component {
         id: meeting
         Meeting { width: 900; height: 600; session: room }
@@ -58,6 +53,7 @@ Item {
             stub.copiedCode = ""
             stub.reentries = 0
             warnings.clear()
+            saveRequests.clear()
             stub.polls = 0
             stub.rttChanges = []
             room.book.storage = StandardPaths.writableLocation(StandardPaths.TempLocation)
@@ -216,6 +212,7 @@ Item {
             room.join("https://meet.example/new", "Аня", "")
             verify(!room.diagnosticText().includes("9876543210"))
             verify(!room.diagnosticText().includes("BOSH"))
+            compare(saveRequests.count, 0)
         }
 
         function test_diagnosticsWithoutMedia() {
@@ -242,20 +239,21 @@ Item {
         }
 
         function test_saveDiagnostics() {
+            verify(saveRequests.valid)
             const view = createTemporaryObject(meeting, root)
             const tools = findChild(view, "meetingTools")
             tools.click()
             const save = findChild(tools, "saveDiagnostics")
             verify(!!save && save.enabled)
             findChild(tools, "copyDiagnostics").click()
-            const dialog = findChild(room, "diagnosticsFile")
-            dialog.options |= Dialogs.FileDialog.DontUseNativeDialog
+            compare(saveRequests.count, 0)
             save.click()
-            tryVerify(() => dialog.visible)
-            verify(dialog.selectedFile.toString().endsWith(".txt"))
+            compare(saveRequests.count, 1)
+            const [file, snapshot] = saveRequests.signalArguments[0]
+            verify(file.toString().endsWith(".txt"))
             stub.update("stats", '{"streams":[],"rtt":120}')
-            dialog.accept()
-            compare(stub.saved, stub.copied)
+            compare(snapshot, stub.copied)
+            compare(saveRequests.count, 1)
         }
 
         function test_resetClearsStatsPanel() {

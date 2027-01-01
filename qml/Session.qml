@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Dialogs as Dialogs
 import QtCore
 import "components"
 
@@ -69,6 +68,7 @@ Item {
     signal mark(string key, string sender, real px, real py, bool pin)
     signal statistics(var report)
     signal mediaReset()
+    signal saveDiagnosticsRequested(url destination, string snapshot)
 
     function recordDiagnostic(now, line) {
         if (joinStartedAt)
@@ -90,28 +90,9 @@ Item {
     }
 
     function saveDiagnostics() {
-        logFile.snapshot = diagnosticText()
-        logFile.selectedFile = StandardPaths.writableLocation(StandardPaths.DownloadLocation)
+        const destination = StandardPaths.writableLocation(StandardPaths.DownloadLocation)
             + "/Jitsi-" + Qt.formatDateTime(new Date(), "yyyyMMdd-hhmmss") + ".txt"
-        logFile.open()
-    }
-
-    Dialogs.FileDialog {
-        id: logFile
-        objectName: "diagnosticsFile"
-        property string snapshot
-        parentWindow: root.Window.window
-        title: qsTr("Сохранить лог связи")
-        fileMode: Dialogs.FileDialog.SaveFile
-        defaultSuffix: "txt"
-        onAccepted: {
-            if (root.backend.save_diagnostics(selectedFile.toString(), snapshot))
-                root.notice(qsTr("Лог связи сохранён"))
-            else
-                root.warning(qsTr("Не удалось сохранить лог связи"))
-            snapshot = ""
-        }
-        onRejected: snapshot = ""
+        saveDiagnosticsRequested(destination, diagnosticText())
     }
 
     function displayName(key, fallback) {
