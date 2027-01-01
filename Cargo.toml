@@ -7,6 +7,7 @@ publish = false
 
 [dependencies]
 anyhow = "1"
+aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sys"] }
 base64 = "0.22"
 cxx = "1"
 cxx-qt = "0.10"
@@ -17,8 +18,11 @@ percent-encoding = "2"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "gzip"] }
 roxmltree = "0.21"
+rustix = { version = "1", features = ["fs"] }
+semver = "1"
 serde_json = "1"
 sha1 = "0.11"
+tempfile = "3"
 tokio = { version = "1", features = ["rt", "net", "sync", "macros", "time"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 url = "2"

@@ -933,6 +933,7 @@ name = "jitsi-native"
 version = "0.3.1"
 dependencies = [
  "anyhow",
+ "aws-lc-rs",
  "base64 0.22.1",
  "cc",
  "cxx",
@@ -946,8 +947,11 @@ dependencies = [
  "regex",
  "reqwest",
  "roxmltree",
+ "rustix",
+ "semver",
  "serde_json",
  "sha1",
+ "tempfile",
  "tokio",
  "tokio-tungstenite",
  "url",
