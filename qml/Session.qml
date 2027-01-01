@@ -24,6 +24,7 @@ Item {
     property bool fileBusy: false
     property string previewId
     property string previewImage
+    property string imageDraft
     property var chatReply: null
     property string nickname
     property string invitation
@@ -419,6 +420,7 @@ Item {
                 break
             case "reconnecting": {
                 const [attempt, cause] = JSON.parse(data)
+                root.imageDraft = ""
                 root.chatReply = null
                 root.reconnectAttempt = attempt
                 root.moderator = false
@@ -517,6 +519,7 @@ Item {
             }
             case "notice": root.notice(data); break
             case "files-ready": root.filesReady = true; break
+            case "image-draft": root.imageDraft = "data:image/png;base64," + data; break
             case "file-busy": root.fileBusy = data === "true"; break
             case "file-removed": {
                 const index = root.fileIndex(data)
@@ -587,6 +590,7 @@ Item {
                 root.fileBusy = false
                 root.previewId = ""
                 root.previewImage = ""
+                root.imageDraft = ""
                 root.chatReply = null
                 root.sharing = "off"
                 root.status = ""

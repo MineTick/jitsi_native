@@ -331,6 +331,34 @@ Rectangle {
             }
         }
         RowLayout {
+            visible: !!root.session.imageDraft
+            Image {
+                id: imageDraft
+                objectName: "imageDraft"
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(110, root.height * 0.2)
+                source: root.session.imageDraft
+                fillMode: Image.PreserveAspectFit
+                cache: false
+                Accessible.name: qsTr("Изображение из буфера обмена")
+            }
+            IconButton {
+                objectName: "cancelImage"
+                text: qsTr("Убрать изображение")
+                iconName: "close"
+                onClicked: root.finishImage(false)
+            }
+            IconButton {
+                objectName: "sendImage"
+                text: qsTr("Отправить изображение")
+                iconName: "send"
+                backgroundColor: enabled ? "#246fe5" : "#525252"
+                enabled: imageDraft.status === Image.Ready && root.session.filesReady
+                    && !root.session.fileBusy && !root.session.reconnecting
+                onClicked: root.finishImage(true)
+            }
+        }
+        RowLayout {
             IconButton {
                 objectName: "attach"
                 visible: root.session.filesReady
@@ -346,6 +374,11 @@ Rectangle {
                 placeholderText: root.session.reconnecting ? qsTr("Ждём подключения...") : qsTr("Сообщение")
                 maximumLength: 3000
                 Layout.fillWidth: true
+                Keys.onPressed: event => {
+                    if (event.matches(StandardKey.Paste))
+                        event.accepted = root.session.backend.paste_image(root.session.filesReady
+                            && !root.session.fileBusy && !root.session.reconnecting)
+                }
                 onAccepted: send()
                 function send() {
                     if (!root.session.reconnecting && text.trim()) {
@@ -363,5 +396,11 @@ Rectangle {
                 onClicked: edit.send()
             }
         }
+    }
+
+    function finishImage(send) {
+        root.session.imageDraft = ""
+        root.session.backend.finish_image(send)
+        edit.forceActiveFocus()
     }
 }

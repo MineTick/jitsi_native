@@ -15,7 +15,15 @@ Item {
         property int sent: 0
         property string requested
         property var answer
+        property bool imageAvailable: false
+        property int uploads: 0
         function chat(text, stanza, actor, quote) { answer = [text, stanza, actor, quote] }
+        function paste_image(ready) {
+            if (imageAvailable && ready)
+                update("image-draft", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+            return imageAvailable
+        }
+        function finish_image(send) { if (send) ++uploads }
         function transfer_file(id, location) { requested = id + location }
         signal update(string kind, string data)
         function receive(target, emoji, who) {
@@ -40,6 +48,8 @@ Item {
 
         function init() {
             stub.sent = 0
+            stub.uploads = 0
+            stub.imageAvailable = false
             stub.answer = null
             for (const id of ["old", "new", ""])
                 stub.update("message", JSON.stringify({messageId: id, name: "Оля", text: "Да", mine: false}))
@@ -99,6 +109,43 @@ Item {
             compare(room.chatReply, null)
         }
 
+        function test_pasteRequiresConfirmationAndPreservesText() {
+            const view = createTemporaryObject(chat, root)
+            waitForRendering(view)
+            const input = findChild(view, "chatInput")
+            const preview = findChild(view, "imageDraft")
+            const send = findChild(view, "sendImage")
+            input.text = "Черновик"
+            input.forceActiveFocus()
+            stub.imageAvailable = true
+            keyClick(Qt.Key_V, Qt.ControlModifier)
+            verify(!preview.visible)
+            stub.update("files-ready", "")
+            keyClick(Qt.Key_V, Qt.ControlModifier)
+            tryCompare(preview, "status", Image.Ready)
+            compare(stub.uploads, 0)
+            compare(input.text, "Черновик")
+            waitForRendering(view)
+            mouseClick(findChild(view, "cancelImage"))
+            verify(!preview.visible)
+            compare(stub.uploads, 0)
+            keyClick(Qt.Key_V, Qt.ControlModifier)
+            tryCompare(preview, "status", Image.Ready)
+            stub.update("file-busy", "true")
+            verify(!send.enabled)
+            stub.update("file-busy", "false")
+            waitForRendering(view)
+            mouseClick(send)
+            compare(stub.uploads, 1)
+            verify(!preview.visible)
+            compare(input.text, "Черновик")
+            keyClick(Qt.Key_V, Qt.ControlModifier)
+            tryCompare(preview, "status", Image.Ready)
+            stub.update("end", "")
+            compare(room.imageDraft, "")
+            compare(stub.uploads, 1)
+        }
+
         function test_attachments() {
             const view = createTemporaryObject(chat, root)
             const attach = findChild(view, "attach")
@@ -151,7 +198,8 @@ Item {
             body.select(0, 3)
             keyClick(Qt.Key_C, Qt.ControlModifier)
             const input = findChild(view, "chatInput")
-            input.paste()
+            input.forceActiveFocus()
+            keyClick(Qt.Key_V, Qt.ControlModifier)
             compare(input.text, "Вот")
             input.clear()
             mouseClick(findChild(view, "copy-url"))
