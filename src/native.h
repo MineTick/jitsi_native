@@ -33,6 +33,7 @@ public:
   void quality(uint32_t height);
   void refresh_screen();
   void update_audio(AudioChange change);
+  void filters(bool echo, bool noise);
   void recalculate_latency();
   void test_sources(bool network, uint32_t audio_ssrc, uint32_t desktop_ssrc,
                     uint32_t screen_fps);

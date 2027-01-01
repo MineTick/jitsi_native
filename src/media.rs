@@ -42,6 +42,7 @@ pub mod ffi {
         fn save_download(path: &str, data: &[u8]) -> bool;
         fn preview_image(data: &[u8]) -> String;
         fn update_audio(self: Pin<&mut Media>, change: AudioChange);
+        fn filters(self: Pin<&mut Media>, echo: bool, noise: bool) -> Result<()>;
         fn recalculate_latency(self: Pin<&mut Media>);
         fn new_media(events: Box<Events>, options: AudioOptions) -> UniquePtr<Media>;
         fn enable_h264(self: Pin<&mut Media>, level: u8, extra_vp8: u8) -> bool;
@@ -180,6 +181,24 @@ mod tests {
         );
     }
 
+    async fn wait_for_voice(rx: &mut mpsc::UnboundedReceiver<Event>, filtered: bool) -> Result<()> {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let event = rx.recv().await.unwrap();
+                match event.kind.as_str() {
+                    "voice" => return Ok::<_, anyhow::Error>(()),
+                    "error" | "device" => anyhow::bail!("{}", event.value),
+                    "audio-warning" => {
+                        assert!(filtered);
+                        eprintln!("{}", event.value);
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await?
+    }
+
     #[tokio::test]
     async fn microphone_filters() -> Result<()> {
         ffi::init_gst();
@@ -197,23 +216,31 @@ mod tests {
             let mut media = ffi::new_media(Box::new(Events(tx)), options);
             media.pin_mut().track(false, 111, 1234, 96000, false, 0)?;
             media.pin_mut().test_microphone()?;
-            tokio::time::timeout(Duration::from_secs(2), async {
-                loop {
-                    let event = rx.recv().await.unwrap();
-                    match event.kind.as_str() {
-                        "voice" => return Ok::<_, anyhow::Error>(()),
-                        "error" | "device" => anyhow::bail!("{}", event.value),
-                        "audio-warning" => {
-                            assert!(echo_cancel || noise_suppression);
-                            eprintln!("{}", event.value);
-                        }
-                        _ => {}
-                    }
-                }
-            })
-            .await??;
+            wait_for_voice(&mut rx, echo_cancel || noise_suppression).await?;
             // Keep both echo probes alive to catch name collisions
             calls.push(media);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn microphone_live_filters() -> Result<()> {
+        ffi::init_gst();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut media = ffi::new_media(Box::new(Events(tx)), Default::default());
+        media.pin_mut().track(false, 111, 1234, 96000, false, 0)?;
+        media.pin_mut().test_microphone()?;
+        for (echo, noise) in [(true, false), (true, true), (false, true), (false, false)] {
+            media.pin_mut().filters(echo, noise)?;
+            while rx.try_recv().is_ok() {}
+            wait_for_voice(&mut rx, echo || noise).await?;
+        }
+        media.pin_mut().capture(false, false)?;
+        while rx.try_recv().is_ok() {}
+        media.pin_mut().filters(true, true)?;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        while let Ok(event) = rx.try_recv() {
+            assert_ne!(event.kind, "voice");
         }
         Ok(())
     }
@@ -232,7 +259,7 @@ mod tests {
         for (stereo, burst) in [(false, false), (true, false), (false, true), (true, true)] {
             let (tx, mut rx) = mpsc::unbounded_channel();
             let options = ffi::AudioOptions {
-                echo_cancel: true,
+                echo_cancel: stereo,
                 ..Default::default()
             };
             let mut media = ffi::new_media(Box::new(Events(tx)), options);

@@ -120,10 +120,13 @@ public:
 
   void record(GstBuffer *buffer) {
     Stereo block{};
-    if (!GST_BUFFER_FLAG_IS_SET(buffer, GST_BUFFER_FLAG_GAP) &&
-        gst_buffer_extract(buffer, 0, block.data(), sizeof block) !=
-            sizeof block)
-      return;
+    if (!GST_BUFFER_FLAG_IS_SET(buffer, GST_BUFFER_FLAG_GAP)) {
+      float mixed[960];
+      if (gst_buffer_extract(buffer, 0, mixed, sizeof mixed) != sizeof mixed)
+        return;
+      for (size_t i = 0; i < block.size(); ++i)
+        block[i] = gint16(std::clamp(mixed[i] * 32768.f, -32768.f, 32767.f));
+    }
     QMutexLocker guard(&lock);
     samples[written % history] = block;
     render[written % history] = signature(block.data(), 2, speakerMean);

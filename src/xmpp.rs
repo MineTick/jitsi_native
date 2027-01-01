@@ -1033,6 +1033,31 @@ impl<'a> Room<'a> {
         Ok(())
     }
 
+    fn audio(&mut self, change: ffi::AudioChange, options: ffi::AudioOptions) -> Result<()> {
+        // Keep the negotiated Opus settings through media restarts.
+        if let Some(call) = &mut self.call {
+            call.peer.pin_mut().update_audio(change);
+        }
+        if self.join.audio.echo_cancel == options.echo_cancel
+            && self.join.audio.noise_suppression == options.noise_suppression
+        {
+            return Ok(());
+        }
+        self.join.audio.echo_cancel = options.echo_cancel;
+        self.join.audio.noise_suppression = options.noise_suppression;
+        if let Some(call) = &mut self.call {
+            if let Err(error) = call
+                .peer
+                .pin_mut()
+                .filters(options.echo_cancel, options.noise_suppression)
+            {
+                emit(self.window, "warning", error.to_string());
+                return self.devices(false, self.join.camera);
+            }
+        }
+        Ok(())
+    }
+
     fn devices(&mut self, mic: bool, camera: bool) -> Result<()> {
         self.join.mic = mic;
         self.join.camera = camera;
@@ -3012,9 +3037,7 @@ async fn serve(
                 Some(Command::Devices(mic,camera))=>room.devices(mic,camera)?,
                 Some(Command::Moderate(action,key))=>room.moderate(&action,&key)?,
                 Some(Command::Hand(up))=>room.raise_hand(up)?,
-                Some(Command::Audio(change))=>if let Some(call)=&mut room.call {
-                    call.peer.pin_mut().update_audio(change);
-                },
+                Some(Command::Audio(change))=>room.audio(change, ffi::audio_options())?,
                 Some(Command::Chat(text)) if !text.trim().is_empty()=> {
                     send(&room.tx,format!("<message xmlns='jabber:client' type='groupchat' to='{}' id='{:x}'><body>{}</body></message>",server.jid(),fastrand::u64(..),escape(text.trim())))?;
                 }

@@ -42,7 +42,7 @@ struct Mix {
   QHash<guint, double> levels;
   QHash<guint, Input> inputs;
   GstElement *output = nullptr;
-  std::unique_ptr<Echo> echo;
+  std::shared_ptr<Echo> echo;
 
   void prepare(EventsPtr events, bool test);
   GstElement *attach(guint ssrc);
@@ -351,34 +351,28 @@ void filterOpusGaps(GstElement *branch) {
 void Mix::prepare(EventsPtr events, bool test) {
   if (output)
     return;
-  std::string reference;
-  if (echo)
-    reference = "audioconvert dithering=none ! capsfilter name=render caps=\"" +
-                pcm + "\" ! ";
-  output =
-      parse("audiomixer name=mixer force-live=true start-time-selection=first "
-            "ignore-inactive-pads=true latency=80000000 "
-            "output-buffer-duration=10000000 "
-            "alignment-threshold=80000000 ! "
-            "audio/x-raw,format=F32LE,channels=2,rate=48000 ! " +
-                reference +
-                "audioconvert dithering=none ! audioresample quality=10 ! " +
-                (test ? "audio/x-raw,format=F32LE ! fakesink name=monitor "
-                        "sync=true signal-handoffs=true"
-                      : audioSink),
-            false);
-  if (echo) {
-    g_autoptr(GstElement) render =
-        gst_bin_get_by_name(GST_BIN(output), "render");
-    g_autoptr(GstPad) pad = gst_element_get_static_pad(render, "src");
-    gst_pad_add_probe(
-        pad, GST_PAD_PROBE_TYPE_BUFFER,
-        [](GstPad *, GstPadProbeInfo *info, gpointer data) {
-          static_cast<Echo *>(data)->record(GST_PAD_PROBE_INFO_BUFFER(info));
-          return GST_PAD_PROBE_OK;
-        },
-        echo.get(), nullptr);
-  }
+  output = parse(
+      "audiomixer name=mixer force-live=true start-time-selection=first "
+      "ignore-inactive-pads=true latency=80000000 "
+      "output-buffer-duration=10000000 "
+      "alignment-threshold=80000000 ! "
+      "audio/x-raw,format=F32LE,channels=2,rate=48000,layout=interleaved ! "
+      "audioconvert dithering=none ! audioresample quality=10 ! " +
+          std::string(test ? "audio/x-raw,format=F32LE ! fakesink name=monitor "
+                             "sync=true signal-handoffs=true"
+                           : audioSink),
+      false);
+  // The mixer keeps running when the microphone filter is replaced.
+  g_autoptr(GstElement) mixer = gst_bin_get_by_name(GST_BIN(output), "mixer");
+  g_autoptr(GstPad) pad = gst_element_get_static_pad(mixer, "src");
+  gst_pad_add_probe(
+      pad, GST_PAD_PROBE_TYPE_BUFFER,
+      [](GstPad *, GstPadProbeInfo *info, gpointer data) {
+        if (auto echo = std::atomic_load(&static_cast<Mix *>(data)->echo))
+          echo->record(GST_PAD_PROBE_INFO_BUFFER(info));
+        return GST_PAD_PROBE_OK;
+      },
+      this, nullptr);
   watch(output, events, 4);
 }
 
@@ -1390,6 +1384,7 @@ struct MediaData {
   QString codec;
   bool stereo = false;
   bool noiseSuppression = false;
+  std::string micSource;
   guint opusRate = 0;
   bool tcpLimited = false;
   uint32_t requestedHeight = 0;
@@ -1497,19 +1492,7 @@ std::unique_ptr<Media> new_media(rust::Box<Events> events,
 Media::Media(rust::Box<Events> events, AudioOptions options)
     : d(std::make_unique<MediaData>()) {
   d->events = std::make_shared<rust::Box<Events>>(std::move(events));
-  if (options.echo_cancel || options.noise_suppression) {
-    const bool dsp = hasElements({"webrtcdsp"});
-    d->noiseSuppression = dsp && options.noise_suppression;
-    if (dsp && options.echo_cancel &&
-        hasElements({"webrtcechoprobe", "audiobuffersplit"}))
-      d->mix.echo = std::make_unique<Echo>();
-    if (!dsp || (options.echo_cancel && !d->mix.echo))
-      (*d->events)
-          ->notify("audio-warning", 0,
-                   !dsp ? "Фильтры микрофона недоступны. Не найден webrtcdsp."
-                        : "Эхоподавление недоступно. Проверьте webrtcechoprobe "
-                          "и audiobuffersplit.");
-  }
+  filters(options.echo_cancel, options.noise_suppression);
   g_object_set_data(G_OBJECT(d->pipeline), "mix", &d->mix);
   if (!d->rtc)
     return;
@@ -2008,6 +1991,31 @@ void Media::quality(uint32_t height) {
     g_autoptr(GstCaps) caps = gst_caps_from_string(next.caps(true).c_str());
     g_object_set(filter, "caps", caps, nullptr);
   }
+}
+
+void Media::filters(bool echo, bool noise) {
+  if ((echo || noise) && !hasElements({"webrtcdsp"})) {
+    (*d->events)
+        ->notify("audio-warning", 0,
+                 "Фильтры микрофона недоступны. Не найден webrtcdsp.");
+    echo = noise = false;
+  } else if (echo && !hasElements({"webrtcechoprobe", "audiobuffersplit"})) {
+    (*d->events)
+        ->notify("audio-warning", 0,
+                 "Эхоподавление недоступно. Проверьте webrtcechoprobe "
+                 "и audiobuffersplit.");
+    echo = false;
+  }
+  if (bool(d->mix.echo) == echo && d->noiseSuppression == noise)
+    return;
+  // Stop callbacks that borrow Echo before releasing the old reference.
+  const bool active = d->devices[0] != nullptr;
+  stop(d->devices[0]);
+  if (bool(d->mix.echo) != echo)
+    std::atomic_store(&d->mix.echo, echo ? std::make_shared<Echo>() : nullptr);
+  d->noiseSuppression = noise;
+  if (active)
+    source(0, true, d->micSource);
 }
 
 void Media::update_audio(AudioChange change) {
@@ -3039,7 +3047,10 @@ void test_echo_alignment() {
     sample = g_rand_int_range(random, -8000, 8000);
   for (int i = 0; i < 207; ++i) {
     const auto *now = speaker.data() + i * frame;
-    g_autoptr(GstBuffer) output = gst_buffer_new_memdup(now, bytes);
+    float mixed[frame];
+    for (int j = 0; j < frame; ++j)
+      mixed[j] = now[j] / 32768.f;
+    g_autoptr(GstBuffer) output = gst_buffer_new_memdup(mixed, sizeof mixed);
     echo->record(output);
     if (i < 102)
       continue;
@@ -3079,9 +3090,6 @@ void Media::test_echo(bool stereo, bool burst) {
   g_print("AEC %s webrtcdsp=%s channels=%d capture=%d ms\n", version,
           plugin ? gst_plugin_get_version(plugin) : "missing", stereo ? 2 : 1,
           burst ? 60 : 10);
-  if (!d->mix.echo)
-    throw std::runtime_error("Echo cancellation unavailable");
-  d->mix.echo->trace = true;
   d->stereo = stereo;
   auto *sent = parse("appsrc name=sent is-live=true format=time caps=\"" +
                          std::string(raw(false, stereo)) +
@@ -3109,6 +3117,10 @@ void Media::test_echo(bool stereo, bool burst) {
     g_usleep(450000);
   }
   // Capture drivers can deliver several microphone frames at once
+  filters(true, false);
+  if (!d->mix.echo)
+    throw std::runtime_error("Echo cancellation unavailable");
+  d->mix.echo->trace = true;
   std::string capture =
       "appsrc name=mic is-live=true do-timestamp=true format=time "
       "caps=audio/x-raw,format=F32LE,rate=48000,channels=2,layout=interleaved";
@@ -3360,6 +3372,8 @@ void Media::source(unsigned channel, bool enabled, const std::string &device) {
     return;
   if (!d->input[channel])
     throw std::runtime_error("Сервер не поддерживает этот поток");
+  if (!video)
+    d->micSource = device;
   std::string pipeline = device;
   if (channel == 2) {
     // Otherwise PipeWire picks the scaler's minimum pixel ratio of 1/INT_MAX
