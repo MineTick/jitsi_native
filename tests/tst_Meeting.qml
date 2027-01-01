@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Dialogs as Dialogs
 import QtTest
 import QtCore
 import "../qml"
@@ -238,8 +239,9 @@ Item {
             const save = findChild(tools, "saveDiagnostics")
             verify(!!save && save.enabled)
             findChild(tools, "copyDiagnostics").click()
-            save.click()
             const dialog = findChild(room, "diagnosticsFile")
+            dialog.options |= Dialogs.FileDialog.DontUseNativeDialog
+            save.click()
             tryVerify(() => dialog.visible)
             verify(dialog.selectedFile.toString().endsWith(".txt"))
             stub.update("stats", '{"streams":[],"rtt":120}')

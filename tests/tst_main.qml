@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Dialogs as Dialogs
 import QtTest
 
 Item {
@@ -58,8 +59,9 @@ Item {
             tryCompare(win, "meetingProgress", 0)
             verify(copy.visible && copy.enabled)
             verify(save.visible && save.enabled)
-            mouseClick(save)
             const dialog = findChild(win, "diagnosticsFile")
+            dialog.options |= Dialogs.FileDialog.DontUseNativeDialog
+            mouseClick(save)
             tryVerify(() => dialog.visible)
             verify(dialog.snapshot.includes("В комнате"))
             dialog.reject()

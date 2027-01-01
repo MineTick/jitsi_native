@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Dialogs as Dialogs
 import QtTest
 import "../qml"
 
@@ -47,8 +48,9 @@ Item {
             verify(log.includes("Загрузка настроек") && log.includes("Подключение к XMPP"))
             verify(log.includes("join-failed"))
             verify(!/Иван|secret|demo|private|meet\.example/.test(log))
-            save.click()
             const dialog = findChild(room, "diagnosticsFile")
+            dialog.options |= Dialogs.FileDialog.DontUseNativeDialog
+            save.click()
             tryVerify(() => dialog.visible)
             compare(dialog.snapshot, log)
             dialog.reject()
