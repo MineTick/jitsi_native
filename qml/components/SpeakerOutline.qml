@@ -8,10 +8,9 @@ Item {
     required property color accent
     property real strength: level / 100
     readonly property color highlight: Qt.tint(accent, "#90ffffff")
-    readonly property var hints: Qt.styleHints
     objectName: "speakerOutline"
     clip: true
-    Behavior on strength { Tween { ms: 145 } }
+    Behavior on strength { Tween {} }
     Accessible.ignored: true
 
     Repeater {
@@ -39,9 +38,9 @@ Item {
                 NumberAnimation on angle {
                     from: 0
                     to: 360
-                    duration: 7200
+                    duration: Theme.durationAmbient
                     loops: Animation.Infinite
-                    running: root.visible && (root.hints.accessibility?.motionPreference ?? 0) !== Qt.ReducedMotion
+                    running: root.visible && !Theme.reducedMotion
                 }
                 GradientStop { position: 0; color: root.accent }
                 GradientStop { position: 0.14; color: root.highlight }

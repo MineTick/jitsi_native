@@ -25,14 +25,14 @@ Rectangle {
     }
     property real strength: level
     property color accent: level === 1 ? "#ff777c" : level === 2 ? "#ffc766" : "#62e2af"
-    Behavior on strength { Tween { ms: 240 } }
-    Behavior on accent { Tween { ms: 180 } }
+    Behavior on strength { Tween { duration: Theme.durationReveal } }
+    Behavior on accent { Tween { duration: Theme.durationPalette } }
     width: 36
     height: 30
     radius: 7
     color: "#bc080811"
     scale: hover.hovered ? 1.08 : 1
-    Behavior on scale { Tween { ms: 120 } }
+    Behavior on scale { Theme.QuickFeedback {} }
     HoverHandler { id: hover }
     AnimatedToolTip {
         visible: root.visible && hover.hovered

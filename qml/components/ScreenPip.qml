@@ -6,7 +6,7 @@ Window {
     objectName: "screenPipWindow"
     transientParent: null
     flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
-    color: "#040404"
+    color: Theme.background
     width: 480
     height: 270
     minimumWidth: 210
@@ -21,12 +21,12 @@ Window {
         anchors { right: parent.right; top: parent.top; margins: 8 }
         text: qsTr("Закрыть окно")
         iconName: "close"
-        iconSize: 20
+        iconSize: Theme.iconSizeS
         implicitWidth: 34
         implicitHeight: 34
         backgroundColor: "#b3040404"
         opacity: hover.hovered || visualFocus ? 1 : 0
-        Behavior on opacity { Tween { ms: 150 } }
+        Behavior on opacity { Tween {} }
         onClicked: root.close()
     }
     HoverHandler { id: hover }
@@ -44,7 +44,7 @@ Window {
             color: "#bbffffff"
             rotation: -45
             opacity: hover.hovered ? 1 : 0
-            Behavior on opacity { Tween { ms: 150 } }
+            Behavior on opacity { Tween {} }
         }
     }
     Shortcut { sequence: "Escape"; onActivated: root.close() }

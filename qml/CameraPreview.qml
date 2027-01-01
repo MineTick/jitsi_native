@@ -9,7 +9,7 @@ VideoOutput {
     mirrored: true
     clip: true
     opacity: sourceRect.width > 0 ? 1 : 0
-    Behavior on opacity { Tween { ms: 180 } }
+    Behavior on opacity { Tween {} }
 
     Component.onCompleted: Qt.callLater(startPreview)
     MediaDevices { id: devices }

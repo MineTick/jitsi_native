@@ -85,10 +85,10 @@ MouseArea {
             border.width: pin ? 4 : 2
             border.color: pin ? "#ff455f" : "white"
             color: pin ? "#33ff455f" : "#ff2544"
-            Behavior on x { Tween { ms: 85 } }
-            Behavior on y { Tween { ms: 85 } }
+            Behavior on x { Theme.QuickFeedback {} }
+            Behavior on y { Theme.QuickFeedback {} }
             Component.onCompleted: pulse.start()
-            Tween { id: pulse; target: dot; property: "scale"; from: 1.65; to: 1; ms: 220 }
+            Tween { id: pulse; target: dot; property: "scale"; from: 1.65; to: 1; duration: Theme.durationReveal }
             Label {
                 text: dot.label
                 textFormat: Text.PlainText

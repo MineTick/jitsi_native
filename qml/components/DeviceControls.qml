@@ -5,7 +5,7 @@ import QtCore
 Row {
     id: root
     required property var session
-    spacing: 12
+    spacing: Theme.spacingM
 
     MicrophonePermission { id: micAccess }
     CameraPermission { id: cameraAccess }
@@ -16,6 +16,16 @@ Row {
         property bool requesting: false
         readonly property int access: permission?.status ?? Qt.PermissionStatus.Granted
         signal changeRequested()
+        iconColor: active ? "#171822" : "white"
+        backgroundColor: active ? "#eee" : hovered ? Theme.controlHover : Theme.backgroundTertiary
+        onClicked: if (!requesting) change()
+        onAccessChanged: {
+            if (!requesting)
+                return
+            requesting = false
+            if (visible && enabled && !active)
+                change()
+        }
         function change() {
             if (active || access === Qt.PermissionStatus.Granted) {
                 changeRequested()
@@ -26,16 +36,6 @@ Row {
                 root.session.warning(qsTr("Разрешите доступ в настройках конфиденциальности macOS"))
             }
         }
-        onClicked: if (!requesting) change()
-        onAccessChanged: {
-            if (!requesting)
-                return
-            requesting = false
-            if (visible && enabled && !active)
-                change()
-        }
-        iconColor: active ? "#171822" : "white"
-        backgroundColor: active ? "#eee" : hovered ? "#525252" : "#292929"
     }
 
     Toggle {
@@ -59,7 +59,7 @@ Row {
         iconName: "settings"
         iconSize: 22
         text: qsTr("Настройки звонка")
-        backgroundColor: hovered ? "#525252" : "#292929"
+        backgroundColor: hovered ? Theme.controlHover : Theme.backgroundTertiary
         onClicked: settings.active = true
     }
     Loader {

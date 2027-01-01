@@ -24,8 +24,8 @@ AbstractButton {
     property alias network: connection
     signal options()
     signal popOut()
-    Behavior on muteProgress { Tween { ms: 150 } }
-    Behavior on voiceProgress { Tween { ms: root.level > 0 ? 105 : 230 } }
+    Behavior on muteProgress { Tween {} }
+    Behavior on voiceProgress { Tween { duration: root.level > 0 ? Theme.durationFast : Theme.durationDismiss } }
     implicitWidth: 0
     implicitHeight: 0
     padding: 0
@@ -34,12 +34,12 @@ AbstractButton {
     Accessible.description: connection.visible ? connection.detail : ""
 
     background: Rectangle {
-        color: root.down ? "#383838" : "#292929"
+        color: root.down ? "#383838" : Theme.backgroundTertiary
         radius: 14
-        border.color: root.hand ? "#ffd600" : root.visualFocus ? "#4687ed" : root.hovered ? "#666666" : "transparent"
+        border.color: root.hand ? "#ffd600" : root.visualFocus ? Theme.accent : root.hovered ? "#666666" : "transparent"
         border.width: root.hand ? 2 : 1
-        Behavior on color { Tween { ms: 120 } }
-        Behavior on border.color { Tween { ms: 150 } }
+        Behavior on color { Tween {} }
+        Behavior on border.color { Tween {} }
     }
 
     contentItem: Item {
@@ -51,7 +51,7 @@ AbstractButton {
             color: avatar.accent
             opacity: root.voiceProgress * avatar.opacity * 0.24
             visible: opacity > 0
-            Behavior on width { Tween { ms: 155 } }
+            Behavior on width { Tween {} }
         }
         Avatar {
             id: avatar
@@ -66,7 +66,7 @@ AbstractButton {
             spacing: 10
             opacity: root.screen ? 1 - video.opacity : 0
             visible: opacity > 0
-            Glyph { anchors.horizontalCenter: parent.horizontalCenter; name: "screen"; size: 32; color: "#99bbf3" }
+            Glyph { anchors.horizontalCenter: parent.horizontalCenter; name: "screen"; size: Theme.iconSizeL; color: "#99bbf3" }
             Label {
                 text: root.paused ? qsTr("Приём выключен") : qsTr("Ожидание трансляции...")
                 color: "#c5c6d5"
@@ -77,7 +77,7 @@ AbstractButton {
             id: video
             frame: root.frame
             opacity: root.live ? 1 : 0
-            Behavior on opacity { Tween { ms: 180 } }
+            Behavior on opacity { Tween {} }
             mirror: root.local
         }
         Loader {
@@ -104,7 +104,7 @@ AbstractButton {
             Rectangle {
                 width: 30
                 height: 30
-                radius: 8
+                radius: Theme.radiusL
                 color: "#cc040404"
                 visible: root.moderator
                 ToolTip.visible: hover.hovered
@@ -115,12 +115,12 @@ AbstractButton {
             Rectangle {
                 width: 30
                 height: 30
-                radius: 8
+                radius: Theme.radiusL
                 color: "#ffd600"
                 scale: root.hand ? 1 : 0
                 visible: scale > 0
-                Behavior on scale { Tween { ms: 160 } }
-                Glyph { name: "hand"; size: 19; color: "#040404"; anchors.centerIn: parent }
+                Behavior on scale { Tween { duration: root.hand ? Theme.durationReveal : Theme.durationDismiss } }
+                Glyph { name: "hand"; size: 19; color: Theme.background; anchors.centerIn: parent }
             }
         }
         IconButton {
@@ -131,10 +131,10 @@ AbstractButton {
             checkable: true
             text: checked ? qsTr("Клик ставит метку, перетаскивание двигает указку") : qsTr("Общая указка для Jitsi Native")
             iconName: "pointer"
-            iconSize: 20
+            iconSize: Theme.iconSizeS
             implicitWidth: 34
             implicitHeight: 34
-            backgroundColor: checked ? "#246fe5" : "#b3040404"
+            backgroundColor: checked ? Theme.accentHover : "#b3040404"
         }
         IconButton {
             objectName: "popOut"
@@ -142,10 +142,10 @@ AbstractButton {
             visible: root.screen && root.live
             text: root.poppedOut ? qsTr("Закрыть отдельное окно") : qsTr("Картинка в картинке")
             iconName: "pip"
-            iconSize: 20
+            iconSize: Theme.iconSizeS
             implicitWidth: 34
             implicitHeight: 34
-            backgroundColor: root.poppedOut ? "#246fe5" : "#b3040404"
+            backgroundColor: root.poppedOut ? Theme.accentHover : "#b3040404"
             onClicked: root.popOut()
         }
         IconButton {

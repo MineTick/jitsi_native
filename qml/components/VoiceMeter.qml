@@ -18,7 +18,7 @@ Row {
             height: 4 + Math.min(1, root.level / 75) * [6, 14, 9][index]
             color: Qt.tint(root.accent, "#45ffffff")
             radius: 2
-            Behavior on height { Tween { ms: 95 } }
+            Behavior on height { Theme.QuickFeedback {} }
         }
     }
 }

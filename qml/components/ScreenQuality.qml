@@ -8,7 +8,7 @@ IconButton {
     readonly property int heightLimit: session.screenHeight
     objectName: "quality"
     text: qsTr("Качество трансляций")
-    backgroundColor: menu.visible ? "#246fe5" : hovered ? "#525252" : "#292929"
+    backgroundColor: menu.visible ? Theme.accentHover : hovered ? Theme.controlHover : Theme.backgroundTertiary
     contentItem: Label {
         text: root.heightLimit ? String(root.heightLimit) : "HD"
         font.pixelSize: 13
@@ -28,12 +28,12 @@ IconButton {
         transformOrigin: Item.Bottom
         background: Rectangle { radius: 16; color: "#1d1d1f"; border.color: "#444" }
         enter: Transition {
-            Tween { property: "opacity"; from: 0; to: 1; ms: 155 }
-            Tween { property: "scale"; from: 0.94; to: 1 }
+            Tween { property: "opacity"; from: 0; to: 1; duration: Theme.durationReveal }
+            Tween { property: "scale"; from: 0.94; to: 1; duration: Theme.durationReveal }
         }
         exit: Transition {
-            Tween { property: "opacity"; to: 0; ms: 135 }
-            Tween { property: "scale"; to: 0.97; ms: 135 }
+            Tween { property: "opacity"; to: 0; duration: Theme.durationDismiss }
+            Tween { property: "scale"; to: 0.97; duration: Theme.durationDismiss }
         }
         contentItem: Column {
             spacing: 4

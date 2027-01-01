@@ -11,7 +11,7 @@ ColumnLayout {
     readonly property color receive: "#99bbf3"
     readonly property color send: "#62e2af"
     readonly property int captionWidth: width < 450 ? 114 : 140
-    property double now: Date.now()
+    property double now
     property real cursor: -1
     readonly property var point: {
         if (cursor < 0 && !live)
@@ -29,26 +29,28 @@ ColumnLayout {
         return nearest
     }
 
+    onSamplesChanged: now = Date.now()
+
     Timer {
         interval: 1000
         running: root.visible
         repeat: true
+        triggeredOnStart: true
         onTriggered: {
             const time = Date.now()
             if (time - root.now >= interval)
                 root.now = time
         }
     }
-    onSamplesChanged: now = Date.now()
 
     RowLayout {
-        Layout.fillWidth: true
         spacing: 14
+        Layout.fillWidth: true
         Label {
-            Layout.fillWidth: true
             color: "#e5e6f8"
             text: root.cursor < 0 ? qsTr("Последние 3 минуты")
                 : qsTr("%1 с назад").arg(Math.round((1 - root.cursor) * root.windowMs / 1000))
+            Layout.fillWidth: true
         }
         Label { text: qsTr("Приём"); color: root.receive }
         Label { text: qsTr("Ваш экран"); color: root.send }
@@ -81,21 +83,21 @@ ColumnLayout {
             Layout.preferredWidth: root.captionWidth
             Label { text: plot.title; font.pixelSize: 13; color: "#bfc1d8" }
             Row {
-                spacing: 12
+                spacing: Theme.spacingM
                 Label { text: plot.value(plot.field); color: root.receive; font.weight: Font.DemiBold }
                 Label { visible: !!plot.sent; text: plot.value(plot.sent); color: root.send; font.weight: Font.DemiBold }
             }
         }
         Rectangle {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
             color: "#212127"
             radius: 5
+            Layout.fillWidth: true
+            Layout.fillHeight: true
             Canvas {
                 id: trace
+                readonly property double end: root.now
                 objectName: "trace-" + plot.field
                 anchors.fill: parent
-                property double end: root.now
                 onEndChanged: requestPaint()
                 onPaint: {
                     const c = getContext("2d")
@@ -151,11 +153,11 @@ ColumnLayout {
             }
         }
         Label {
-            Layout.alignment: Qt.AlignTop
-            Layout.preferredWidth: 42
             text: plot.peak < 0 ? "" : String(plot.scaleMax)
             font.pixelSize: 12
             color: "#bfc1d8"
+            Layout.alignment: Qt.AlignTop
+            Layout.preferredWidth: 42
         }
     }
 
@@ -165,10 +167,10 @@ ColumnLayout {
     Plot { title: qsTr("Битрейт, кбит/с"); field: "rxKbps"; sent: "txKbps"; minimum: 100 }
     Item {
         id: axis
+        implicitHeight: 16
         Layout.leftMargin: root.captionWidth + 5
         Layout.rightMargin: 47
         Layout.fillWidth: true
-        implicitHeight: 16
         Repeater {
             model: [qsTr("-3 мин"), qsTr("-2 мин"), qsTr("-1 мин"), qsTr("Сейчас")]
             delegate: Label {
