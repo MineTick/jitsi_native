@@ -9,9 +9,14 @@ void test_echo_alignment();
 struct AudioChange;
 struct AudioOptions;
 struct MediaData;
+struct ScreenShare;
+std::shared_ptr<ScreenShare> new_screen_share();
+bool screen_paused(const ScreenShare &share);
+void pause_screen(const std::shared_ptr<ScreenShare> &share, bool paused);
 class Media {
   std::unique_ptr<MediaData> d;
-  void source(unsigned channel, bool enabled, const std::string &device);
+  void source(unsigned channel, bool enabled, const std::string &device,
+              std::shared_ptr<ScreenShare> share = {});
 
 public:
   Media(rust::Box<Events> events, AudioOptions options);
@@ -40,7 +45,8 @@ public:
   void test_microphone();
   void test_echo(bool stereo, bool burst);
   void test_red(bool network);
-  void screen(int32_t fd, uint32_t node, uint64_t serial, bool enabled);
+  void screen(int32_t fd, uint32_t node, uint64_t serial,
+              std::shared_ptr<ScreenShare> share);
   void ice_server(rust::Str uri, bool relay_only);
 };
 std::unique_ptr<Media> new_media(rust::Box<Events> events,

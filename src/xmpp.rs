@@ -479,6 +479,7 @@ struct Room<'a> {
     retry: Option<Instant>,
     call: Option<Call>,
     screen: Option<Screen>,
+    screen_share: cxx::SharedPtr<ffi::ScreenShare>,
     chooser: tokio::task::JoinSet<Result<Option<Screen>>>,
     screen_height: u32,
     share_rtt: bool,
@@ -529,6 +530,7 @@ impl<'a> Room<'a> {
             retry: None,
             call: None,
             screen: None,
+            screen_share: ffi::new_screen_share(),
             chooser: tokio::task::JoinSet::new(),
             screen_height: 0,
             share_rtt: false,
@@ -608,6 +610,7 @@ impl<'a> Room<'a> {
             },
             endpoint: std::mem::take(&mut self.endpoint),
             screen: self.screen.take(),
+            screen_share: self.screen_share.clone(),
             chooser: std::mem::take(&mut self.chooser),
             screen_height: self.screen_height,
             share_rtt: self.share_rtt,
@@ -986,12 +989,34 @@ impl<'a> Room<'a> {
         }
     }
 
+    fn report_screen(&self) {
+        let state = if ffi::screen_paused(&self.screen_share) {
+            "paused"
+        } else if self.screen.is_none() || self.call.is_none() {
+            "ready"
+        } else {
+            "on"
+        };
+        emit(self.window, "share", state);
+    }
+
+    fn pause_screen(&mut self, paused: bool) {
+        if self.screen.is_none() && self.chooser.is_empty() {
+            return;
+        }
+        ffi::pause_screen(&self.screen_share, paused);
+        if let Some(call) = self.call.as_mut().filter(|_| !paused) {
+            call.peer.pin_mut().refresh_screen();
+        }
+        self.report_screen();
+    }
+
     fn start_screen(&mut self) -> Result<()> {
         let Some(screen) = &self.screen else {
             return Ok(());
         };
         let Some(call) = &mut self.call else {
-            emit(self.window, "share", "ready");
+            self.report_screen();
             return Ok(());
         };
         let mut start = || -> Result<()> {
@@ -1008,22 +1033,27 @@ impl<'a> Room<'a> {
             }
             let body = call.offer.screen(&self.endpoint)?;
             let (fd, node, serial) = screen.target();
-            call.peer.pin_mut().screen(fd, node, serial, true)?;
+            call.peer
+                .pin_mut()
+                .screen(fd, node, serial, self.screen_share.clone())?;
             send(&self.tx, call.jingle("source-add", &body, &self.jid))
         };
         if let Err(e) = start() {
             emit(self.window, "warning", e.to_string());
             return self.stop_screen();
         }
-        emit(self.window, "share", "on");
+        self.report_screen();
         self.presence(false)
     }
 
     fn stop_screen(&mut self) -> Result<()> {
         self.chooser = tokio::task::JoinSet::new();
+        self.screen_share = ffi::new_screen_share();
         if let Some(screen) = self.screen.take() {
             if let Some(call) = self.call.as_mut() {
-                call.peer.pin_mut().screen(-1, 0, 0, false)?;
+                call.peer
+                    .pin_mut()
+                    .screen(-1, 0, 0, cxx::SharedPtr::null())?;
                 if let Ok(body) = call.offer.screen(&self.endpoint) {
                     send(&self.tx, call.jingle("source-remove", &body, &self.jid))?;
                 }
@@ -3048,6 +3078,7 @@ async fn serve(
                 Some(Command::Stats)=>if let Some(call)=&mut room.call {call.peer.pin_mut().stats()},
                 Some(Command::ShareRtt(enabled))=>room.share_rtt=enabled,
                 Some(Command::Mark(key,x,y,pin))=>room.mark(&key,x,y,pin),
+                Some(Command::PauseScreen(paused))=>room.pause_screen(paused),
                 Some(Command::Share(enable))=>{
                     if enable && room.screen.is_none() && room.chooser.is_empty() {
                         emit(window,"share","pending");
@@ -3155,6 +3186,25 @@ mod tests {
             false,
             "hosts:{domain:'meet.test'}",
         )
+    }
+
+    #[tokio::test]
+    async fn screen_pause_survives_reconnect_until_stopped() -> Result<()> {
+        let server = meeting_server()?;
+        let (mut room, _) = guest(&server);
+        room.pause_screen(true);
+        assert!(!ffi::screen_paused(&room.screen_share));
+        room.chooser.spawn(std::future::pending());
+        room.pause_screen(true);
+        assert!(ffi::screen_paused(&room.screen_share));
+        room.reconnect(mpsc::unbounded_channel().0, 1);
+        assert!(ffi::screen_paused(&room.screen_share));
+        room.pause_screen(false);
+        assert!(!ffi::screen_paused(&room.screen_share));
+        room.pause_screen(true);
+        room.stop_screen()?;
+        assert!(!ffi::screen_paused(&room.screen_share));
+        Ok(())
     }
 
     async fn accept_login(

@@ -78,6 +78,8 @@ pub mod ffi {
         #[qinvokable]
         fn share(self: &Conference, enable: bool);
         #[qinvokable]
+        fn pause_screen(self: &Conference, paused: bool);
+        #[qinvokable]
         fn quality(self: &Conference, height: u32);
         #[qinvokable]
         fn mix(self: &Conference, key: &QString, volume: u32, solo: bool);
@@ -109,6 +111,7 @@ pub enum Command {
     Audio(crate::media::ffi::AudioChange),
     InputLost,
     Share(bool),
+    PauseScreen(bool),
     Quality(u32),
     Mix(String, u32, bool),
     Video(String, i32, bool),
@@ -415,6 +418,12 @@ impl ffi::Conference {
     fn share(&self, enable: bool) {
         if let Some(tx) = &self.tx {
             let _ = tx.send(Command::Share(enable));
+        }
+    }
+
+    fn pause_screen(&self, paused: bool) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Command::PauseScreen(paused));
         }
     }
 

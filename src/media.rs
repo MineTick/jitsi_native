@@ -66,6 +66,10 @@ pub mod ffi {
         fn candidate(self: Pin<&mut Media>, index: u32, value: &str);
         fn capture(self: Pin<&mut Media>, video: bool, enabled: bool) -> Result<()>;
         fn quality(self: Pin<&mut Media>, height: u32);
+        type ScreenShare;
+        fn new_screen_share() -> SharedPtr<ScreenShare>;
+        fn screen_paused(share: &ScreenShare) -> bool;
+        fn pause_screen(share: &SharedPtr<ScreenShare>, paused: bool);
         fn refresh_screen(self: Pin<&mut Media>);
         #[allow(dead_code)]
         fn frame_height(id: u32, width: i32, height: i32) -> i32;
@@ -89,7 +93,7 @@ pub mod ffi {
             fd: i32,
             node: u32,
             serial: u64,
-            enabled: bool,
+            share: SharedPtr<ScreenShare>,
         ) -> Result<()>;
     }
     extern "Rust" {
@@ -755,7 +759,7 @@ mod tests {
                                 client.pin_mut().test_feedback()?;
                             }
                             client.pin_mut().stats();
-                            client.pin_mut().screen(-1, 0, 0, false)?;
+                            client.pin_mut().screen(-1, 0, 0, cxx::SharedPtr::null())?;
                             stopped = Some(tokio::time::Instant::now());
                         }
                     }

@@ -28,6 +28,50 @@
 #include <utility>
 #include <vector>
 
+// The still must survive a peer replacement without retaining capture buffers
+struct ScreenShare {
+  mutable QMutex lock;
+  bool paused = false;
+  std::weak_ptr<GstSample> last;
+  std::shared_ptr<GstSample> still;
+  GstClockTime repeated = GST_CLOCK_TIME_NONE;
+
+  bool repeatDue(GstClockTime pts) const {
+    return !GST_CLOCK_TIME_IS_VALID(repeated) || pts < repeated ||
+           pts - repeated >= GST_SECOND;
+  }
+};
+
+std::shared_ptr<ScreenShare> new_screen_share() {
+  return std::make_shared<ScreenShare>();
+}
+
+bool screen_paused(const ScreenShare &share) {
+  QMutexLocker lock(&share.lock);
+  return share.paused;
+}
+
+void pause_screen(const std::shared_ptr<ScreenShare> &share, bool paused) {
+  QMutexLocker lock(&share->lock);
+  if (share->paused == paused)
+    return;
+  share->paused = paused;
+  share->repeated = GST_CLOCK_TIME_NONE;
+  share->still.reset();
+  const auto last = share->last.lock();
+  share->last.reset();
+  if (paused && last) {
+    g_autoptr(GstBuffer) copy =
+        gst_buffer_copy_deep(gst_sample_get_buffer(last.get()));
+    if (copy) {
+      GST_BUFFER_FLAG_UNSET(copy, GST_BUFFER_FLAG_DISCONT);
+      share->still.reset(gst_sample_new(copy, gst_sample_get_caps(last.get()),
+                                        nullptr, nullptr),
+                         gst_sample_unref);
+    }
+  }
+}
+
 namespace {
 QMutex framesLock;
 QHash<quint32, QImage> frames;
@@ -89,6 +133,7 @@ struct Context {
   }
   bool stereo = false;
   bool lossless = false;
+  std::shared_ptr<ScreenShare> screen = nullptr;
   Echo *echo = nullptr;
 };
 
@@ -223,6 +268,27 @@ bool skipScreenRepeat(GstSample *sample, GstSample *previous,
   return pts >= keepUntil && pts - last < repeat;
 }
 
+std::shared_ptr<GstSample> screenFrame(ScreenShare &share, GstSample *sample,
+                                       bool refresh, GstClockTime &keepUntil,
+                                       bool lossless) {
+  QMutexLocker lock(&share.lock);
+  if (share.paused) {
+    // Even a keyframe request must use frozen pixels and caps
+    const auto pts = GST_BUFFER_PTS(gst_sample_get_buffer(sample));
+    if (!refresh && !share.repeatDue(pts))
+      return {};
+    share.repeated = pts;
+    return share.still;
+  }
+  const auto previous = share.last.lock();
+  if (skipScreenRepeat(sample, refresh ? nullptr : previous.get(), keepUntil,
+                       lossless))
+    return {};
+  std::shared_ptr<GstSample> next(gst_sample_ref(sample), gst_sample_unref);
+  share.last = next;
+  return next;
+}
+
 GstFlowReturn sample(GstAppSink *sink, Context *ctx) {
   g_autoptr(GstSample) sample = gst_app_sink_pull_sample(sink);
   if (!sample)
@@ -232,17 +298,17 @@ GstFlowReturn sample(GstAppSink *sink, Context *ctx) {
   if (trace && (!ctx->source || ctx->id == 4))
     g_printerr("video: %s\n", ctx->source ? "audio decoded PCM" : "decoded");
   if (ctx->source) {
+    std::shared_ptr<GstSample> screen;
     if (ctx->id == 2) {
-      QMutexLocker lock(&framesLock);
-      auto previous = previews.value(ctx->ssrc);
-      lock.unlock();
-      if (g_object_steal_data(G_OBJECT(ctx->source), "screen-refresh"))
-        previous.reset();
-      if (skipScreenRepeat(sample, previous.get(), ctx->keepUntil,
-                           ctx->lossless))
+      const bool refresh =
+          g_object_steal_data(G_OBJECT(ctx->source), "screen-refresh");
+      screen = screenFrame(*ctx->screen, sample, refresh, ctx->keepUntil,
+                           ctx->lossless);
+      if (!screen)
         return GST_FLOW_OK;
     }
-    auto *copy = gst_buffer_copy(buffer);
+    auto *copy =
+        gst_buffer_copy(screen ? gst_sample_get_buffer(screen.get()) : buffer);
     if (ctx->echo)
       ctx->echo->suppress(copy);
     if (ctx->id == 4) {
@@ -267,7 +333,8 @@ GstFlowReturn sample(GstAppSink *sink, Context *ctx) {
     GST_BUFFER_PTS(copy) = GST_BUFFER_DTS(copy) = pts;
     // Queue a format change in order with the first frame at the new size
     if (ctx->id == 2) {
-      g_autoptr(GstCaps) caps = gst_caps_copy(gst_sample_get_caps(sample));
+      g_autoptr(GstCaps) caps =
+          gst_caps_copy(gst_sample_get_caps(screen.get()));
       int n, d;
       if (!gst_structure_get_fraction(gst_caps_get_structure(caps, 0),
                                       "framerate", &n, &d) ||
@@ -287,7 +354,10 @@ GstFlowReturn sample(GstAppSink *sink, Context *ctx) {
       // Share the encoder's I420 buffer until a visible preview needs RGB
       {
         QMutexLocker lock(&framesLock);
-        previews[ctx->ssrc].reset(gst_sample_ref(sample), gst_sample_unref);
+        if (screen)
+          previews[ctx->ssrc] = std::move(screen);
+        else
+          previews[ctx->ssrc].reset(gst_sample_ref(sample), gst_sample_unref);
       }
       (*ctx->events)->notify("frame", ctx->ssrc, "");
     }
@@ -1178,6 +1248,8 @@ struct ScreenPacing {
 
 struct Motion {
   ScreenPacing &pacing;
+  std::shared_ptr<ScreenShare> share = nullptr;
+  GstElement *input = nullptr;
   gint64 blockedSince = 0;
   GstClockTime next = 0, fastUntil = 0, movingUntil = 0;
   guint8 previous[36][64]{};
@@ -2359,6 +2431,34 @@ static void testScreenRepeats() {
   gst_clear_sample(&previous);
   if (skip(102, 3, true))
     throw std::runtime_error("Lossless refresh skipped");
+
+  auto share = new_screen_share();
+  auto changed = [&](GstClockTime pts, bool refresh = false) {
+    g_autoptr(GstBuffer) buffer = gst_buffer_copy(page);
+    GST_BUFFER_PTS(buffer) = pts;
+    g_autoptr(GstSample) frame = gst_sample_new(buffer, grid, nullptr, nullptr);
+    return screenFrame(*share, frame, refresh, deadline, false);
+  };
+  pause_screen(share, true);
+  if (changed(0, true))
+    throw std::runtime_error("Pause before the first frame leaked pixels");
+  pause_screen(share, false);
+  auto live = screenFrame(*share, previous, false, deadline, false);
+  pause_screen(share, true);
+  live.reset();
+  auto frozen = changed(2 * GST_SECOND);
+  if (!frozen || !gst_caps_is_equal(gst_sample_get_caps(frozen.get()), caps) ||
+      gst_sample_get_buffer(frozen.get()) == gst_sample_get_buffer(previous) ||
+      !sameScreen(frozen.get(), previous))
+    throw std::runtime_error("Screen pause lost the original frame or format");
+  if (changed(2 * GST_SECOND + GST_MSECOND) ||
+      changed(2 * GST_SECOND + GST_MSECOND, true) != frozen ||
+      changed(4 * GST_SECOND) != frozen || changed(0) != frozen)
+    throw std::runtime_error("Screen pause failed on refresh or clock reset");
+  pause_screen(share, false);
+  auto resumed = changed(GST_MSECOND);
+  if (!resumed || !gst_caps_is_equal(gst_sample_get_caps(resumed.get()), grid))
+    throw std::runtime_error("Screen share did not resume with live pixels");
 }
 
 static void testReordering(Events &events, const char *codec,
@@ -3343,17 +3443,19 @@ void Media::test_microphone() {
 }
 
 #ifdef Q_OS_MACOS
-void Media::screen(int32_t, uint32_t, uint64_t, bool enabled) {
-  source(2, enabled,
-         "avfvideosrc capture-screen=true capture-screen-cursor=true");
+void Media::screen(int32_t, uint32_t, uint64_t,
+                   std::shared_ptr<ScreenShare> share) {
+  source(2, bool(share),
+         "avfvideosrc capture-screen=true capture-screen-cursor=true", share);
 }
 #else
-void Media::screen(int32_t fd, uint32_t node, uint64_t serial, bool enabled) {
+void Media::screen(int32_t fd, uint32_t node, uint64_t serial,
+                   std::shared_ptr<ScreenShare> share) {
   std::string device = "pipewiresrc do-timestamp=true keepalive-time=150 fd=" +
                        std::to_string(fd);
   device += serial ? " target-object=" + std::to_string(serial)
                    : " path=" + std::to_string(node);
-  if (enabled &&
+  if (share &&
       (g_getenv("NIRI_SOCKET") ||
        g_strcmp0(g_getenv("XDG_CURRENT_DESKTOP"), "niri") == 0) &&
       canImportDmaBuf()) {
@@ -3361,11 +3463,12 @@ void Media::screen(int32_t fd, uint32_t node, uint64_t serial, bool enabled) {
     if (g_getenv("JITSI_NATIVE_VIDEO"))
       g_printerr("video: screen import glupload\n");
   }
-  source(2, enabled, device);
+  source(2, bool(share), device, share);
 }
 #endif
 
-void Media::source(unsigned channel, bool enabled, const std::string &device) {
+void Media::source(unsigned channel, bool enabled, const std::string &device,
+                   std::shared_ptr<ScreenShare> share) {
   auto *&dev = d->devices[channel];
   bool video = channel != 0;
   auto key = channel == 2 ? G_MAXUINT : 0u;
@@ -3452,6 +3555,8 @@ void Media::source(unsigned channel, bool enabled, const std::string &device) {
     ctx->echo = d->mix.echo.get();
   ctx->stereo = d->stereo;
   ctx->lossless = channel == 2 && d->lossless;
+  if (channel == 2)
+    ctx->screen = share ? std::move(share) : new_screen_share();
   samples(dev, "capture", ctx);
   if (channel == 2) {
     g_autoptr(GstElement) convert =
@@ -3472,6 +3577,16 @@ void Media::source(unsigned channel, bool enabled, const std::string &device) {
           auto &next = motion.next;
           auto *buffer = GST_PAD_PROBE_INFO_BUFFER(info);
           const auto pts = GST_BUFFER_PTS(buffer);
+          {
+            QMutexLocker lock(&motion.share->lock);
+            if (motion.share->paused) {
+              next = 0;
+              if (!motion.share->repeatDue(pts) &&
+                  !g_object_get_data(G_OBJECT(motion.input), "screen-refresh"))
+                return GST_PAD_PROBE_DROP;
+              return GST_PAD_PROBE_OK;
+            }
+          }
           if (!GST_CLOCK_TIME_IS_VALID(pts))
             return GST_PAD_PROBE_OK;
           if (!next || pts + GST_SECOND / 8 + GST_MSECOND < next ||
@@ -3483,7 +3598,7 @@ void Media::source(unsigned channel, bool enabled, const std::string &device) {
                                         motion.pacing.fps.load());
           return GST_PAD_PROBE_OK;
         },
-        new Motion{d->up.pacing},
+        new Motion{d->up.pacing, ctx->screen, input},
         [](gpointer p) { delete static_cast<Motion *>(p); });
     // The encoder survives a stopped share and may still reference its frames
     {
