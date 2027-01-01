@@ -92,6 +92,13 @@ echo "[$(date -u +%T)] Signing the app"
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
 
+# The signed app is read-only from here, so compress it while running checks.
+echo "[$(date -u +%T)] Creating the disk image"
+ln -s /Applications "$work/image/Applications"
+dmg=Jitsi-Native-Monterey-x86_64.dmg
+hdiutil create -volname "Jitsi Native" -srcfolder "$work/image" -format ULMO "$work/$dmg" &
+image_build=$!
+
 # Ignore Qt and GStreamer search paths inherited from the build environment
 echo "[$(date -u +%T)] Checking plugins and startup"
 nm -U "$bin" >"$work/symbols"
@@ -152,10 +159,7 @@ wait "$pid" || [[ $? == 143 ]]
 grep -F '/Jitsi Native.app/Contents/Frameworks/QtCore.framework/' "$work/startup.log"
 grep -F '/Jitsi Native.app/Contents/Resources/gstreamer/lib/libgstreamer' "$work/startup.log"
 
-echo "[$(date -u +%T)] Creating the disk image"
-ln -s /Applications "$work/image/Applications"
-dmg=Jitsi-Native-Monterey-x86_64.dmg
-hdiutil create -volname "Jitsi Native" -srcfolder "$work/image" -format ULMO "$work/$dmg"
+wait "$image_build"
 du -sk "$bundle" "$app"
 stat -f '%N: %z bytes' "$work/$dmg"
 hdiutil verify "$work/$dmg"
