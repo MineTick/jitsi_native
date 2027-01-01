@@ -4297,6 +4297,108 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn echoed_terminate_only_affects_the_active_jingle_session() -> Result<()> {
+        let server = meeting_server()?;
+        let (mut room, mut out) = incoming_call(&server)?;
+        room.focus_muc = "room/focus".into();
+        room.media(event("connected"))?;
+        tokio::time::advance(Duration::from_secs(173)).await;
+        room.restart_allowed = after(1);
+        room.media(event("ice-failed"))?;
+        let echo = room
+            .pending_restart
+            .as_ref()
+            .unwrap()
+            .replace("to='room/focus'", "from='room/focus'");
+        assert!(echo.contains("<connectivity-error/>") && echo.contains("restart='true'"));
+        room.receive(&echo)?;
+        assert!(room.reconnect_cause.is_none() && room.pending_restart.is_some());
+        room.check_setup(room.restart_allowed)?;
+        room.receive(&echo)?;
+        assert!(room.reconnect_cause.is_none() && room.restarting_until.is_some());
+        let replies = std::iter::from_fn(|| out.try_recv().ok()).filter(|packet| {
+            matches!(packet, Packet::Stanza(xml) if xml.contains("type='result'") && xml.contains("session-terminate-one-"))
+        }).count();
+        assert_eq!(replies, 2);
+        offer_audio(&mut room)?;
+        room.call.as_mut().unwrap().sid = "two".into();
+        room.receive(&echo)?;
+        assert!(room.reconnect_cause.is_none());
+        room.receive(&echo.replace("sid='one'", "sid='two'"))?;
+        assert_eq!(room.reconnect_cause, Some("jingle-terminated"));
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn repeated_auto_failure_survives_room_reconnect() -> Result<()> {
+        let server = meeting_server()?;
+        for (seconds, udp, expected) in [
+            (172, true, IceRoute::UdpRelay),
+            (172, false, IceRoute::Auto),
+            (301, true, IceRoute::Auto),
+        ] {
+            let (window, warnings) = observe(&["warning"]);
+            let (mut room, _out) = incoming_call(&server)?;
+            room.window = &window;
+            room.ice_servers
+                .push("turn://old:secret@127.0.0.1:3478".into());
+            room.media(event("connected"))?;
+            tokio::time::advance(Duration::from_secs(173)).await;
+            room.media(event("ice-failed"))?;
+            assert_eq!(room.route, IceRoute::Auto);
+            assert!(warnings.try_recv().is_err());
+            let (tx, _out) = mpsc::unbounded_channel();
+            room.reconnect(tx, 1);
+            assert!(room.ice_servers.is_empty());
+            room.reconnecting = false;
+            room.stage = Stage::Room;
+            if udp {
+                room.ice_servers
+                    .push("turn://fresh:secret@127.0.0.1:3478".into());
+            }
+            offer_audio(&mut room)?;
+            room.media(event("connected"))?;
+            tokio::time::advance(Duration::from_secs(seconds)).await;
+            room.media_events([event("ice-failed"), event("peer-failed")].into_iter())?;
+            assert_eq!(room.route, expected);
+            assert!(room.restarting_until.is_some());
+            if expected == IceRoute::UdpRelay {
+                assert!(warnings.try_recv()?.contains("TURN"));
+                room.reconnect(mpsc::unbounded_channel().0, 1);
+                assert_eq!(room.route, expected);
+            }
+            assert!(warnings.try_recv().is_err());
+        }
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn recovered_peer_in_same_batch_does_not_restart_media() -> Result<()> {
+        let server = meeting_server()?;
+        let (window, resets) = observe(&["media-reset", "diagnostic"]);
+        let (mut room, _out) = incoming_call(&server)?;
+        room.window = &window;
+        room.media(event("connected"))?;
+        tokio::time::advance(Duration::from_secs(173)).await;
+        room.media_events(
+            [
+                event("ice-failed"),
+                event("peer-failed"),
+                event("ice-ready"),
+                event("connected"),
+            ]
+            .into_iter(),
+        )?;
+        assert!(room.call.is_some() && room.restarting_until.is_none());
+        assert_eq!(resets.try_recv()?, "webrtc recovered-before-reset");
+        assert!(resets.try_recv().is_err());
+        room.media_events([event("peer-failed"), event("ice-ready"), event("error")].into_iter())?;
+        assert!(resets.try_recv()?.contains("cause=peer-failed"));
+        assert!(room.restarting_until.is_some());
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn stalled_tcp_relay_changes_only_on_failure() -> Result<()> {
         let server = meeting_server()?;
         for (blocked, udp, expected) in [
