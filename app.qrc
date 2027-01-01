@@ -8,6 +8,7 @@
   <file>qml/components/AnimatedSwitch.qml</file>
   <file>qml/components/Avatar.qml</file>
   <file>qml/components/AudioDialog.qml</file>
+  <file>qml/components/AudioRoutes.qml</file>
   <file>qml/components/Chat.qml</file>
   <file>qml/components/ClientWindow.qml</file>
   <file>qml/icons/detach.svg</file>

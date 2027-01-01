@@ -58,6 +58,71 @@ TestCase {
         AudioDialog { session: ({backend: stub, book: stub, joined: false, warning: message => root.warning = message}) }
     }
 
+    Component {
+        id: monitor
+        AudioRoutes {
+            id: watch
+            property int restarts: 0
+            property int losses: 0
+            property bool micOn: true
+            property string log
+            devices: QtObject {
+                property var defaultAudioInput: ({id: new Uint8Array([5, 6]).buffer})
+                property var defaultAudioOutput: null
+                property var audioInputs: [defaultAudioInput]
+                property var audioOutputs: []
+            }
+            session: QtObject {
+                property bool mic: watch.micOn
+                function recordDiagnostic(now, line) { watch.log += line }
+                function warning(message) {}
+                property QtObject backend: QtObject {
+                    signal update(string kind, string data)
+                    function audio_devices() {
+                        update("audio", JSON.stringify({input: "", output: "", inputs: [], outputs: []}))
+                    }
+                    function restart_output() { ++watch.restarts }
+                    function input_lost() { ++watch.losses }
+                }
+            }
+        }
+    }
+
+    function test_audioRoutes() {
+        const watch = createTemporaryObject(monitor, root)
+        compare(watch.routes.mic, "5.6")
+        watch.devices.defaultAudioInput = {id: new ArrayBuffer(0)}
+        watch.devices.audioInputs = []
+        tryCompare(watch, "losses", 1)
+        const selected = {input: "usb", output: "headset", inputs: [{id: "usb"}], outputs: [{id: "headset"}]}
+        watch.updateRoutes(selected, "desktop", "speakers", [])
+        watch.updateRoutes(selected, "another", "another", [])
+        compare(watch.losses, 1)
+        const unplugged = {input: selected.input, output: selected.output, inputs: [], outputs: []}
+        watch.updateRoutes(unplugged, "desktop", "speakers", [])
+        watch.updateRoutes(unplugged, "desktop", "speakers", [])
+        compare(watch.losses, 2)
+        tryCompare(watch, "restarts", 1)
+        watch.micOn = false
+        watch.updateRoutes(selected, "desktop", "speakers", [])
+        watch.updateRoutes(unplugged, "desktop", "speakers", [])
+        compare(watch.losses, 2)
+        tryCompare(watch, "restarts", 2)
+        verify(!watch.log.includes("usb") && !watch.log.includes("headset"))
+    }
+
+    function test_outputRetryLimit() {
+        const watch = createTemporaryObject(monitor, root)
+        for (let i = 1; i <= 3; ++i) {
+            watch.session.backend.update("output-error", "private")
+            watch.session.backend.update("output-error", "private")
+            tryCompare(watch, "restarts", i)
+        }
+        watch.session.backend.update("output-error", "private")
+        compare(watch.attempts, 3)
+        verify(!watch.log.includes("private"))
+    }
+
     function test_shortWindow() {
         const dialog = createTemporaryObject(panel, root, {session: {backend: stub, book: stub, joined: true}})
         verify(!!dialog, "Component exists")

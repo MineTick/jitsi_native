@@ -289,6 +289,8 @@ PanelDialog {
                         root.session.warning(error)
                     else {
                         root.session.book.keepScreenOn = keepScreenOn.checked
+                        if (root.session.joined)
+                            root.session.backend.audio_devices()
                         root.accept()
                     }
                 }

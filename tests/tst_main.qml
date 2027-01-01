@@ -8,9 +8,21 @@ Item {
     width: 800
     height: 600
 
+    Component {
+        id: devices
+        QtObject {
+            property var defaultAudioInput: null
+            property var defaultAudioOutput: null
+            property var audioInputs: []
+            property var audioOutputs: []
+        }
+    }
+
     QtObject {
         id: stub
         property bool inhibit_display
+        property int restarts: 0
+        function restart_output() { ++restarts }
         property string copied
         function copy_diagnostics(text) { copied = text }
         signal update(string kind, string data)
@@ -30,7 +42,7 @@ Item {
             const comp = Qt.createComponent(Qt.resolvedUrl("../qml/main.qml"))
             tryCompare(comp, "status", Component.Ready)
             verify(comp.status === Component.Ready, comp.errorString())
-            win = comp.createObject(null, {backend: stub})
+            win = comp.createObject(null, {backend: stub, audioDevices: devices})
             verify(win !== null)
             comp.destroy()
         }
@@ -72,6 +84,25 @@ Item {
             verify(!stub.copied.includes("demo"))
             tryVerify(() => !!toast())
             compare(toast().message, "Лог связи скопирован")
+        }
+
+        function test_audioRetryStopsOnLeave() {
+            stub.update("joined", "demo")
+            tryCompare(win, "meetingProgress", 1)
+            const session = findChild(win.contentItem, "meetingTools").session
+            stub.update("output-error", "private-speaker")
+            verify(toast().message.includes("private-speaker"))
+            tryCompare(stub, "restarts", 1)
+            stub.update("input-error", "private-mic")
+            const log = session.diagnosticText()
+            verify(log.includes("audio output-error") && log.includes("audio input-error"))
+            verify(log.includes("audio restart-output attempt=1"))
+            verify(!log.includes("private"))
+            stub.update("output-error", "private-speaker")
+            stub.update("end", "")
+            tryCompare(win, "meetingProgress", 0)
+            wait(800)
+            compare(stub.restarts, 1)
         }
 
         function test_leaveDuringEntry() {

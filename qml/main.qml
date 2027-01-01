@@ -1,11 +1,13 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
+import QtMultimedia
 import "components"
 
 ClientWindow {
     id: root
     required property var backend
+    property Component audioDevices: MediaDevices {}
     property real meetingProgress: callState.joined && room.status === Loader.Ready ? 1 : 0
     title: qsTr("Jitsi Native")
     visible: true
@@ -29,6 +31,15 @@ ClientWindow {
         onCameraError: message => notices.show(message || qsTr("Камера недоступна"), "hidden")
         onWarning: message => notices.show(message, "alert")
         onNotice: message => notices.show(message, "check")
+    }
+    Loader {
+        id: audio
+        active: callState.joined
+        sourceComponent: root.audioDevices
+    }
+    Loader {
+        active: !!audio.item
+        sourceComponent: AudioRoutes { session: callState; devices: audio.item }
     }
     JoinView {
         id: lobby
