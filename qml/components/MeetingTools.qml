@@ -12,6 +12,7 @@ ActionButton {
     property var samples: ({})
     property var history: []
     readonly property int windowMs: 180000
+    property bool graphs: false
     property double previousTime: 0
     property var streams: []
     property string rtt: "-"
@@ -179,6 +180,7 @@ ActionButton {
             if (!root.session.joined) {
                 shareRtt.checked = false
                 root.history = []
+                root.graphs = false
             }
         }
     }
@@ -223,34 +225,45 @@ ActionButton {
 
     PanelDialog {
         id: panel
+        objectName: "statisticsPanel"
         width: Math.min(646, parent.width - 32)
-        padding: 22
+        padding: parent.width < 532 ? 12 : 22
         onClosed: root.clearPanel()
         contentItem: ColumnLayout {
             spacing: panel.parent.height < 500 ? 8 : 12
             RowLayout {
-                Label {
-                    text: qsTr("Статистика связи")
-                    color: "white"
-                    font.pixelSize: 20
-                    font.weight: Font.DemiBold
-                    Layout.fillWidth: true
+                ActionButton {
+                    objectName: "showStreams"
+                    text: qsTr("Статистика")
+                    horizontalPadding: 10
+                    flat: root.graphs
+                    onClicked: root.graphs = false
                 }
                 ActionButton {
-                    id: copyLog
+                    objectName: "showGraphs"
+                    text: qsTr("Графики")
+                    horizontalPadding: 10
+                    flat: !root.graphs
+                    onClicked: root.graphs = true
+                }
+                Item { Layout.fillWidth: true }
+                component LogButton: ActionButton {
+                    flat: true
+                    enabled: root.session.diagnostics.length > 0
+                    display: panel.parent.width < 662 ? AbstractButton.IconOnly : AbstractButton.TextBesideIcon
+                    ToolTip.visible: display === AbstractButton.IconOnly && hovered
+                    ToolTip.text: text
+                }
+                LogButton {
                     objectName: "copyDiagnostics"
                     text: qsTr("Скопировать лог")
                     icon { source: "../icons/copy.svg"; color: "white"; width: 17; height: 17 }
-                    flat: true
-                    enabled: root.session.diagnostics.length > 0
                     onClicked: root.session.copyDiagnostics()
                 }
-                ActionButton {
+                LogButton {
                     objectName: "saveDiagnostics"
                     text: qsTr("Сохранить лог")
                     icon { source: "../icons/save.svg"; color: "white"; width: 17; height: 17 }
-                    flat: true
-                    enabled: copyLog.enabled
                     onClicked: root.session.saveDiagnostics()
                 }
                 IconButton { iconName: "close"; text: qsTr("Закрыть"); onClicked: panel.close() }
@@ -258,10 +271,11 @@ ActionButton {
             Label {
                 readonly property var cfg: root.session.codec
                 text: qsTr("Ваш RTT до моста · %1").arg(root.rtt)
-                    + (root.session.meetingCode ? qsTr("     Код встречи · %1").arg(root.session.meetingCode) : "")
-                    + (cfg.bitrate ? "     Opus " + cfg.bitrate / 1000 + qsTr(" кбит/с") +
+                    + (root.session.meetingCode ? qsTr("   Код встречи · %1").arg(root.session.meetingCode) : "")
+                    + (cfg.bitrate ? "   Opus " + cfg.bitrate / 1000 + qsTr(" кбит/с") +
                         (cfg.stereo ? qsTr(" · стерео") : qsTr(" · моно")) + (cfg.red ? (root.sendingRed ? " · RED" : qsTr(" · RED в резерве")) : "") : "")
                 color: "#99bbf3"
+                font.pixelSize: 14
                 wrapMode: Text.Wrap
                 Layout.fillWidth: true
             }
@@ -288,7 +302,7 @@ ActionButton {
             }
             Label {
                 text: root.outgoing
-                visible: text.length > 0
+                visible: !root.graphs && text.length > 0
                 textFormat: Text.PlainText
                 color: "#b1e3cc"
                 font.pixelSize: 14
@@ -312,12 +326,13 @@ ActionButton {
                         color: line.tint
                         elide: Text.ElideRight
                         horizontalAlignment: index > 1 ? Text.AlignRight : Text.AlignLeft
-                        Layout.fillWidth: index === 0
+                        Layout.fillWidth: index === 0 || panel.parent.width < 662
                         Layout.preferredWidth: index === 2 ? 110 : index ? 74 : 100
                     }
                 }
             }
             Line {
+                visible: !root.graphs
                 tint: "#bfc1d8"
                 dataRow: ({title: qsTr("Участник"), kind: qsTr("Поток"), rate: qsTr("Приём"),
                            lost: qsTr("Потери"), jitter: qsTr("Джиттер"), latency: "RTT"})
@@ -325,6 +340,7 @@ ActionButton {
             }
             ListView {
                 id: table
+                visible: !root.graphs
                 clip: true
                 model: root.streams.length
                 Layout.fillWidth: true
@@ -341,6 +357,18 @@ ActionButton {
                     visible: !table.count
                     text: qsTr("Пока нет входящих потоков")
                     color: "#bfc1d8"
+                }
+            }
+            Loader {
+                active: root.graphs && panel.visible
+                visible: active
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.max(200, Math.min(320, panel.parent.height - 300))
+                sourceComponent: NetworkHistory {
+                    objectName: "networkHistory"
+                    samples: root.history
+                    windowMs: root.windowMs
+                    live: root.previousTime > 0
                 }
             }
             Rectangle { implicitHeight: 1; color: "#3d3d3d"; Layout.fillWidth: true }

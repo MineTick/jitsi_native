@@ -96,5 +96,37 @@ Item {
             tools.updateStats(report, now + 195000)
             compare(tools.history.length, 2)
         }
+
+        function test_graphTab() {
+            const now = Date.now()
+            tools.updateStats({streams: [], rtt: 80}, now - 90000)
+            tools.updateStats({streams: [], rtt: 42}, now)
+            tools.click()
+            const show = findChild(tools, "showGraphs")
+            verify(!!show, "Object exists")
+            show.click()
+            tryVerify(() => !!findChild(tools, "networkHistory"))
+            const charts = findChild(tools, "networkHistory")
+            verify(!!charts, "Object exists")
+            compare(charts.samples.length, 2)
+            const panel = findChild(tools, "statisticsPanel")
+            verify(!!panel, "Statistics dialog")
+            tryCompare(panel, "opened", true)
+            verify(panel.width <= root.width && panel.height <= root.height)
+            const trace = findChild(charts, "trace-rtt")
+            verify(!!trace, "RTT history")
+            mouseMove(trace, -10, trace.height / 2)
+            compare(charts.point.rtt, 42)
+            mouseMove(trace, trace.width / 2, trace.height / 2)
+            tryVerify(() => charts.point?.rtt === 80)
+            mouseMove(trace, trace.width / 3, trace.height / 2)
+            tryCompare(charts, "point", null)
+            mouseMove(trace, -10, trace.height / 2)
+            tryVerify(() => charts.point?.rtt === 42)
+            const stats = findChild(tools, "showStreams")
+            verify(!!stats, "Object exists")
+            stats.click()
+            tryVerify(() => !findChild(tools, "networkHistory"))
+        }
     }
 }
