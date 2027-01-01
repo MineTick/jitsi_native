@@ -17,12 +17,9 @@ Item {
     property bool peopleOpen: false
     property bool showingPeople: false
     property real peopleProgress: showingPeople ? 1 : 0
-    Behavior on peopleProgress {
-        enabled: root.chatProgress > 0 && !root.chatDetached
-        Tween { ms: 200; easing.type: Easing.InOutSine }
-    }
+    Theme.SmoothToggle on peopleProgress { enabled: root.chatProgress > 0 && !root.chatDetached }
     property real chatProgress: chatOpen || peopleOpen ? 1 : 0
-    Behavior on chatProgress { Tween {} }
+    Theme.SmoothToggle on chatProgress {}
     onChatOpenChanged: if (chatOpen) {
         showingPeople = false
         peopleOpen = false
@@ -137,7 +134,7 @@ Item {
         spacing: 16
 
         RowLayout {
-            spacing: 12
+            spacing: Theme.spacingM
             Layout.fillWidth: true
             IconButton {
                 id: revealRoom
@@ -171,7 +168,7 @@ Item {
                 leftPadding: 10
                 rightPadding: 10
                 font.features: ({ "tnum": 1 })
-                background: Rectangle { radius: 8; color: "#292929" }
+                background: Rectangle { radius: Theme.radiusL; color: Theme.backgroundTertiary }
                 Accessible.name: qsTr("Длительность встречи · %1").arg(text)
                 Timer {
                     interval: 1000
@@ -227,12 +224,12 @@ Item {
                         root.pipKey = ""
                 }
                 add: Transition {
-                    Tween { property: "opacity"; from: 0; to: 1; easing.type: Easing.InOutSine }
-                    Tween { property: "scale"; from: 0.96; to: 1 }
+                    Theme.Smooth { property: "opacity"; from: 0; to: 1 }
+                    Tween { property: "scale"; from: 0.96; to: 1; duration: Theme.durationReveal }
                 }
                 remove: Transition {
-                    Tween { property: "opacity"; to: 0; ms: 150 }
-                    Tween { property: "scale"; to: 0.96; ms: 150 }
+                    Tween { property: "opacity"; to: 0; duration: Theme.durationDismiss }
+                    Tween { property: "scale"; to: 0.96; duration: Theme.durationDismiss }
                 }
                 delegate: Item {
                     id: cell
@@ -254,7 +251,7 @@ Item {
                     width: grid.cellWidth
                     height: grid.cellHeight
                     z: expanded ? 2 : slot.width > 1 / grid.columns ? 1 : 0
-                    Behavior on slot { Tween {} }
+                    Behavior on slot { Tween { duration: Theme.durationReveal } }
                     Tile {
                         objectName: "tile-" + cell.model.key
                         x: Math.round(cell.slot.x * grid.width) - cell.x
@@ -264,7 +261,7 @@ Item {
                         enabled: cell.shown && cell.index >= 0
                         opacity: cell.shown ? 1 : 0
                         visible: opacity > 0
-                        Behavior on opacity { Tween { ms: 150 } }
+                        Behavior on opacity { Tween {} }
                         frame: visible ? cell.model.frame ?? "" : ""
                         session: root.session
                         streamKey: cell.model.key
@@ -277,9 +274,11 @@ Item {
                         muted: member && !cell.model.mic
                         level: member && !muted ? cell.model.level : 0
                         local: cell.model.key === "local"
-                        network.rtt: cell.model.rttTime > 0 && duration.now - cell.model.rttTime < 15000 ? cell.model.rtt : -1
-                        network.loss: cell.fresh ? cell.model.loss : -1
-                        network.jitter: cell.fresh ? cell.model.jitter : -1
+                        network {
+                            rtt: cell.model.rttTime > 0 && duration.now - cell.model.rttTime < 15000 ? cell.model.rtt : -1
+                            loss: cell.fresh ? cell.model.loss : -1
+                            jitter: cell.fresh ? cell.model.jitter : -1
+                        }
                         poppedOut: root.pipKey === cell.model.key
                         onOptions: root.manage(cell.model.key)
                         onPopOut: root.pipKey = poppedOut ? "" : cell.model.key
@@ -290,7 +289,7 @@ Item {
             Rectangle {
                 id: sidebar
                 radius: 14
-                color: "#141414"
+                color: Theme.surface
                 enabled: root.chatOpen || root.peopleOpen
                 width: Math.min(354, root.width * 0.4)
                 height: parent.height
@@ -338,7 +337,7 @@ Item {
         }
 
         Row {
-            spacing: 12
+            spacing: Theme.spacingM
             Layout.alignment: Qt.AlignHCenter
             DeviceControls { session: root.session }
             IconButton {
@@ -346,7 +345,7 @@ Item {
                 readonly property bool active: root.session.sharing !== "off"
                 enabled: active || !root.session.reconnecting
                 iconName: "screen"
-                backgroundColor: active ? "#246fe5" : hovered ? "#525252" : "#292929"
+                backgroundColor: active ? Theme.accentHover : hovered ? Theme.controlHover : Theme.backgroundTertiary
                 text: active ? qsTr("Остановить показ экрана")
                     : Qt.platform.os === "osx" ? qsTr("Показать основной экран") : qsTr("Показать экран или окно")
                 onClicked: {
@@ -361,8 +360,8 @@ Item {
                 readonly property bool paused: root.session.sharing === "paused"
                 visible: paused || root.session.sharing === "on"
                 iconName: paused ? "play" : "pause"
-                iconColor: paused ? "#040404" : "white"
-                backgroundColor: paused ? "#ffd600" : hovered ? "#525252" : "#292929"
+                iconColor: paused ? Theme.background : "white"
+                backgroundColor: paused ? "#ffd600" : hovered ? Theme.controlHover : Theme.backgroundTertiary
                 text: paused ? qsTr("Продолжить показ экрана\nНа паузе участники видят последний кадр")
                              : qsTr("Приостановить показ экрана")
                 onClicked: root.session.backend.pause_screen(!paused)
@@ -372,8 +371,8 @@ Item {
                 objectName: "hand"
                 enabled: !root.session.reconnecting
                 iconName: "hand"
-                iconColor: root.session.hand ? "#040404" : "white"
-                backgroundColor: root.session.hand ? "#ffd600" : hovered ? "#525252" : "#292929"
+                iconColor: root.session.hand ? Theme.background : "white"
+                backgroundColor: root.session.hand ? "#ffd600" : hovered ? Theme.controlHover : Theme.backgroundTertiary
                 text: root.session.hand ? qsTr("Опустить руку") : qsTr("Поднять руку")
                 onClicked: root.session.backend.raise_hand(!root.session.hand)
             }
@@ -381,7 +380,7 @@ Item {
                 objectName: "toggleChat"
                 iconName: "chat"
                 text: root.chatDetached ? qsTr("Показать окно чата") : qsTr("Чат")
-                backgroundColor: root.chatOpen || root.chatDetached ? "#246fe5" : hovered ? "#525252" : "#292929"
+                backgroundColor: root.chatOpen || root.chatDetached ? Theme.accentHover : hovered ? Theme.controlHover : Theme.backgroundTertiary
                 onClicked: {
                     if (root.chatDetached) {
                         if (chatWindow.visibility === Window.Minimized)
@@ -398,7 +397,7 @@ Item {
                     anchors.right: parent.right
                     opacity: root.unread > 0 ? 1 : 0
                     scale: opacity
-                    Behavior on opacity { Tween { ms: 180 } }
+                    Behavior on opacity { Tween {} }
                     color: "#99bbf3"
                 }
             }

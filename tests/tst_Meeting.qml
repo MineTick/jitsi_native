@@ -449,8 +449,11 @@ Item {
             low.click()
             compare(stub.heightLimit, 360)
             compare(room.screenHeight, 360)
+            tryCompare(low, "visible", false)
+            mouseClick(button)
             const medium = findChild(root.Window.window.contentItem, "quality900")
             verify(!!medium)
+            tryCompare(medium, "visible", true)
             medium.click()
             compare(room.screenHeight, 900)
             stub.update("end", "")
@@ -638,7 +641,8 @@ Item {
             field.forceActiveFocus()
             view.peopleOpen = true
             tryVerify(() => view.peopleProgress > 0)
-            verify(!field || !field.enabled)
+            // Without motion the loader detaches the field before deletion
+            verify(!field || !field.Window.window || !field.enabled)
             view.chatOpen = true
             tryCompare(view, "peopleProgress", 0)
             compare(findChild(view, "chatInput").text, "Черновик")
