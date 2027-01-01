@@ -181,25 +181,10 @@ wait "$image_build"
 du -sk "$bundle" "$app"
 stat -f '%N: %z bytes' "$work/$dmg"
 hdiutil verify "$work/$dmg"
-echo "[$(date -u +%T)] Checking the mounted disk image"
-(
-    mountpoint="$work/mounted"
-    detach_test_image() {
-        local status disk
-        hdiutil detach "$mountpoint" && return 0
-        status=$?
-        [[ $status == 16 ]] || return "$status"
-        # EBUSY can leave the image attached after its volume has unmounted.
-        disk=$(plutil -extract system-entities.0.dev-entry raw "$work/mount.plist")
-        hdiutil detach -force "$disk"
-    }
-    mkdir "$mountpoint"
-    hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" -plist "$work/$dmg" >"$work/mount.plist"
-    trap detach_test_image EXIT
-    installed="$mountpoint/Jitsi Native.app"
-    codesign --verify --deep --strict "$installed"
-    [[ $(env -i HOME="$work/home" PATH=/usr/bin:/bin "$installed/Contents/MacOS/jitsi-native" --version) == "$version" ]]
-)
 wait "$test_run"
+echo "[$(date -u +%T)] Testing the updater with the signed DMG"
+DYLD_LIBRARY_PATH="$bundle/lib" DYLD_FRAMEWORK_PATH="$contents/Frameworks" \
+    JITSI_TEST_DMG="$work/$dmg" cargo test "${cargo_args[@]}" updates:: -- \
+        --include-ignored --test-threads=1
 mv "$work/$dmg" "target/$dmg"
 printf 'Приложение %s\nОбраз %s\n' "$app" "$PWD/target/$dmg"
