@@ -66,7 +66,13 @@ pub mod ffi {
             features: &QStringList,
         ) -> QString;
         #[qinvokable]
-        fn chat(self: &Conference, text: &QString);
+        fn chat(
+            self: &Conference,
+            text: &QString,
+            stanza: &QString,
+            actor: &QString,
+            quote: &QString,
+        );
         #[qinvokable]
         fn chat_sound(self: &Conference);
         #[qinvokable]
@@ -118,7 +124,12 @@ pub enum Command {
     Stats,
     ShareRtt(bool),
     Mark(String, f64, f64, bool),
-    Chat(String),
+    Chat {
+        text: String,
+        stanza: String,
+        actor: String,
+        quote: String,
+    },
     ChatSound,
     Transfer(String, String),
     React(String, String),
@@ -387,9 +398,14 @@ impl ffi::Conference {
         }
     }
 
-    fn chat(&self, text: &QString) {
+    fn chat(&self, text: &QString, stanza: &QString, actor: &QString, quote: &QString) {
         if let Some(tx) = &self.tx {
-            let _ = tx.send(Command::Chat(text.to_string()));
+            let _ = tx.send(Command::Chat {
+                text: text.to_string(),
+                stanza: stanza.to_string(),
+                actor: actor.to_string(),
+                quote: quote.to_string(),
+            });
         }
     }
 

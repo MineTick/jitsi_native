@@ -25,6 +25,7 @@ use tokio_tungstenite::tungstenite::Utf8Bytes;
 mod files;
 
 const REACTIONS: &str = "urn:xmpp:reactions:0";
+const REPLY: &str = "urn:xmpp:reply:0";
 const DISCO_INFO: &str = "http://jabber.org/protocol/disco#info";
 const SESSION: &str = "urn:ietf:params:xml:ns:xmpp-session";
 const FEATURES: &[&str] = &[
@@ -40,6 +41,7 @@ const FEATURES: &[&str] = &[
     "urn:xmpp:jingle:transports:ice-udp:1",
     "urn:xmpp:ping",
     REACTIONS,
+    REPLY,
 ];
 
 fn capabilities(red: bool) -> impl Iterator<Item = &'static str> {
@@ -82,6 +84,27 @@ fn desktop(kind: &str) -> bool {
 
 fn message_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 512 && !id.chars().any(char::is_control)
+}
+
+fn chat_message(room: &str, text: &str, stanza: &str, actor: &str, quote: &str) -> String {
+    let room = escape(room);
+    let mut prefix = String::new();
+    let mut reply = String::new();
+    if !quote.is_empty() {
+        prefix = format!("> {quote}\n");
+        // XEP-0461 requires the room-assigned ID in a group chat.
+        if message_id(stanza) && message_id(actor) {
+            reply = format!(
+                "<reply xmlns='{REPLY}' to='{room}/{}' id='{}'/>\
+                 <fallback xmlns='urn:xmpp:fallback:0' for='{REPLY}'><body start='0' end='{}'/></fallback>",
+                escape(actor), escape(stanza), prefix.chars().count()
+            );
+        }
+    }
+    format!(
+        "<message xmlns='jabber:client' type='groupchat' to='{room}' id='{:x}'><body>{}{}</body>{reply}</message>",
+        fastrand::u64(..), escape(&prefix), escape(text.trim())
+    )
 }
 
 const EMOJI_PATTERN: &str = concat!(
@@ -1852,8 +1875,32 @@ impl<'a> Room<'a> {
                     }
                     emit(self.window, "reaction", data.to_string());
                 }
-            } else if let Some(body) = tag(n, "body") {
+            } else if let Some(body) = n
+                .children()
+                .find(|c| c.has_tag_name("body"))
+                .and_then(|c| c.text())
+            {
                 let message = n.attribute("id").filter(|s| message_id(s)).unwrap_or("");
+                let stanza = n
+                    .children()
+                    .find(|c| {
+                        c.has_tag_name(("urn:xmpp:sid:0", "stanza-id"))
+                            && c.attribute("by") == Some(jid)
+                    })
+                    .and_then(|c| c.attribute("id"))
+                    .filter(|s| message_id(s))
+                    .unwrap_or("");
+                let reply = n
+                    .children()
+                    .find(|c| c.has_tag_name((REPLY, "reply")))
+                    .and_then(|c| c.attribute("id"))
+                    .filter(|s| message_id(s))
+                    .unwrap_or("");
+                let (quote, body) = body
+                    .strip_prefix("> ")
+                    .and_then(|s| s.split_once('\n'))
+                    .filter(|(quote, text)| !quote.trim().is_empty() && !text.trim().is_empty())
+                    .unwrap_or(("", body));
                 let history = n.children().any(|c| {
                     c.has_tag_name(("urn:xmpp:delay", "delay"))
                         || c.has_tag_name(("jabber:x:delay", "x"))
@@ -1862,6 +1909,7 @@ impl<'a> Room<'a> {
                     self.window,
                     "message",
                     json!({"messageId":message,"actor":id,"name":name,"text":body,"mine":mine,
+                           "stanzaId":stanza,"replyTo":reply,"quote":quote,
                            "history":history,"formattedText":formatted_message(body)})
                     .to_string(),
                 );
@@ -3069,7 +3117,7 @@ async fn serve(
             }
             _=async {room.screen.as_mut().unwrap().closed().await}, if room.screen.is_some()=>room.stop_screen()?,
             command=commands.recv()=>match command {
-                Some(Command::Chat(_) | Command::React(_,_) | Command::Moderate(_,_) | Command::Transfer(_,_) | Command::Share(true)) if room.stage != Stage::Room => {
+                Some(Command::Chat { .. } | Command::React(_,_) | Command::Moderate(_,_) | Command::Transfer(..) | Command::Share(true)) if room.stage != Stage::Room => {
                     emit(window,"warning","Дождитесь восстановления связи");
                 }
                 Some(Command::Quality(height))=>room.quality(height),
@@ -3092,10 +3140,11 @@ async fn serve(
                 Some(Command::Hand(up))=>room.raise_hand(up)?,
                 Some(Command::Audio(change))=>room.audio(change, ffi::audio_options())?,
                 Some(Command::InputLost)=>room.input_lost(false)?,
-                Some(Command::Chat(text)) if !text.trim().is_empty()=> {
-                    send(&room.tx,format!("<message xmlns='jabber:client' type='groupchat' to='{}' id='{:x}'><body>{}</body></message>",server.jid(),fastrand::u64(..),escape(text.trim())))?;
+                Some(Command::Chat { text, stanza, actor, quote }) => {
+                    if !text.trim().is_empty() {
+                        send(&room.tx,chat_message(&server.jid(), &text, &stanza, &actor, &quote))?;
+                    }
                 }
-                Some(Command::Chat(_))=>{}
                 Some(Command::ChatSound)=>emit(window,"sound","message"),
                 Some(Command::Transfer(id,location))=>{
                     if let Err(error)=room.transfer_file(http,id,location) {
@@ -3788,6 +3837,58 @@ mod tests {
             "<message type='error' from='{jid}'><reactions xmlns='{REACTIONS}' id='a'/></message>"
         ))?;
         assert!(updates.try_recv()?.contains("реакцию"));
+        Ok(())
+    }
+
+    #[test]
+    fn chat_replies_use_room_ids_and_readable_fallbacks() -> Result<()> {
+        let server = meeting_server()?;
+        let (window, updates) = observe(&["message"]);
+        let (mut room, _out) = joined(&server);
+        room.window = &window;
+        let jid = server.jid();
+        room.receive(&format!(
+            "<message type='groupchat' from='{jid}/bob' id='client'><body>Привет</body>\
+             <stanza-id xmlns='urn:xmpp:sid:0' by='other' id='wrong'/>\
+             <stanza-id xmlns='urn:xmpp:sid:0' by='{jid}' id='a&amp;b'/></message>"
+        ))?;
+        let source: serde_json::Value = serde_json::from_str(&updates.try_recv()?)?;
+        assert_eq!(source["messageId"], "client");
+        assert_eq!(source["stanzaId"], "a&b");
+        let quote = "Оля · Привет 👋 <&>";
+        let xml = chat_message(&jid, " <ответ> ", "a&b", "bob", quote);
+        let doc = Document::parse(&xml)?;
+        let reply = doc
+            .descendants()
+            .find(|c| c.has_tag_name((REPLY, "reply")))
+            .unwrap();
+        assert_eq!(reply.attribute("id"), Some("a&b"));
+        assert_eq!(reply.attribute("to").unwrap(), format!("{jid}/bob"));
+        let range = doc
+            .descendants()
+            .find(|c| c.has_tag_name(("urn:xmpp:fallback:0", "body")))
+            .unwrap();
+        let prefix = format!("> {quote}\n");
+        assert_eq!(
+            range.attribute("end").unwrap(),
+            prefix.chars().count().to_string()
+        );
+        let echo = |s: &str| s.replace("<message ", &format!("<message from='{jid}/bob' "));
+        room.receive(&echo(&xml))?;
+        let answer: serde_json::Value = serde_json::from_str(&updates.try_recv()?)?;
+        assert_eq!(answer["replyTo"], "a&b");
+        assert_eq!(answer["quote"], quote);
+        assert_eq!(answer["text"], "<ответ>");
+        let plain = chat_message(&jid, "Да", "", "bob", quote);
+        assert!(!plain.contains("<reply"));
+        assert_eq!(
+            tag(Document::parse(&plain)?.root_element(), "body").unwrap(),
+            format!("{prefix}Да")
+        );
+        room.receive(&echo(&plain))?;
+        let answer: serde_json::Value = serde_json::from_str(&updates.try_recv()?)?;
+        assert_eq!(answer["replyTo"], "");
+        assert_eq!(answer["quote"], quote);
         Ok(())
     }
 

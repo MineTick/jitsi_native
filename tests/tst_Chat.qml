@@ -14,6 +14,8 @@ Item {
         id: stub
         property int sent: 0
         property string requested
+        property var answer
+        function chat(text, stanza, actor, quote) { answer = [text, stanza, actor, quote] }
         function transfer_file(id, location) { requested = id + location }
         signal update(string kind, string data)
         function receive(target, emoji, who) {
@@ -38,12 +40,63 @@ Item {
 
         function init() {
             stub.sent = 0
+            stub.answer = null
             for (const id of ["old", "new", ""])
                 stub.update("message", JSON.stringify({messageId: id, name: "Оля", text: "Да", mine: false}))
         }
 
         function cleanup() {
             stub.update("end", "")
+        }
+
+        function test_quoteSelectionAndReply() {
+            room.rename("peer:peer", "Личное имя")
+            stub.update("message", JSON.stringify({messageId: "source", stanzaId: "stable", actor: "peer",
+                name: "Оля", text: "Привет, мир", mine: false}))
+            const view = createTemporaryObject(chat, root)
+            waitForRendering(view)
+            const input = findChild(view, "chatInput")
+            input.text = "Ответ"
+            const reply = findChild(view, "reply-source")
+            const preview = findChild(view, "replyDraft")
+            mouseClick(reply)
+            compare(preview.text, "Оля · Привет, мир")
+            waitForRendering(view)
+            mouseClick(findChild(view, "cancelReply"))
+            verify(!preview.visible)
+            compare(input.text, "Ответ")
+            const original = findChild(view, "message-source")
+            original.forceActiveFocus()
+            original.select(8, 11)
+            mouseClick(reply)
+            compare(preview.text, "Оля · мир")
+            verify(input.activeFocus)
+            keyClick(Qt.Key_Return)
+            compare(stub.answer, ["Ответ", "stable", "peer", "Оля · мир"])
+            verify(!preview.visible)
+            compare(input.text, "")
+            stub.update("message", JSON.stringify({messageId: "response", replyTo: "stable",
+                name: "Я", text: "Ответ", mine: true}))
+            tryVerify(() => !!findChild(view, "quote-response"))
+            compare(findChild(view, "quote-response").text, "Оля · Привет, мир")
+            stub.update("message", JSON.stringify({messageId: "other", quote: "<b>цитата</b>",
+                name: "Оля", text: "ответ", mine: false}))
+            tryVerify(() => !!findChild(view, "quote-other"))
+            compare(findChild(view, "quote-other").textFormat, Text.PlainText)
+        }
+
+        function test_quoteLimitsAndReopen() {
+            const quote = room.quoteText("Оля", "а\n" + "👋".repeat(300))
+            compare(quote, "Оля · а " + "👋".repeat(232) + "...")
+            const view = createTemporaryObject(chat, root)
+            waitForRendering(view)
+            mouseClick(findChild(view, "reply-new"))
+            view.visible = false
+            const detached = createTemporaryObject(chat, root, {detached: true})
+            waitForRendering(detached)
+            compare(findChild(detached, "replyDraft").text, "Оля · Да")
+            stub.update("end", "")
+            compare(room.chatReply, null)
         }
 
         function test_attachments() {

@@ -16,6 +16,21 @@ Rectangle {
     radius: 14
     color: "#141414"
 
+    component Quote: Label {
+        color: "#bdd5ff"
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        maximumLineCount: 2
+        elide: Text.ElideRight
+        padding: 8
+        leftPadding: 12
+        background: Rectangle {
+            color: "#21293a"
+            radius: 5
+            Rectangle { width: 3; height: parent.height; radius: 2; color: "#72a2ed" }
+        }
+    }
+
     ReactionPicker {
         id: picker
         parent: root.Overlay.overlay
@@ -112,6 +127,24 @@ Rectangle {
                         Layout.fillWidth: true
                     }
                     IconButton {
+                        objectName: "reply-" + row.model.messageId
+                        enabled: !root.session.reconnecting
+                        iconName: "arrow"
+                        rotation: 180
+                        iconSize: 18
+                        iconColor: hovered ? "white" : "#aaa"
+                        text: body.selectedText ? qsTr("Цитировать выделенное") : qsTr("Ответить")
+                        Layout.preferredWidth: 30
+                        Layout.preferredHeight: 30
+                        onClicked: {
+                            root.session.chatReply = {
+                                stanza: row.model.stanzaId, actor: row.model.actor || "",
+                                quote: root.session.quoteText(row.model.name, body.selectedText || row.model.text)
+                            }
+                            edit.forceActiveFocus()
+                        }
+                    }
+                    IconButton {
                         objectName: "copy-" + row.model.messageId
                         iconName: copied.running ? "check" : "copy"
                         iconSize: 17
@@ -140,6 +173,26 @@ Rectangle {
                         onClicked: picker.show(this, row.model.messageId, row.model.reactions)
                     }
                 }
+                Quote {
+                    objectName: "quote-" + row.model.messageId
+                    visible: !!row.model.quote
+                    width: parent.width
+                    text: row.model.quote || ""
+                    TapHandler {
+                        enabled: !!row.model.replyTo
+                        onTapped: {
+                            const index = root.session.stanzaIndex(row.model.replyTo)
+                            if (index >= 0)
+                                timeline.positionViewAtIndex(index, ListView.Center)
+                            else
+                                root.session.notice(qsTr("Исходного сообщения нет в истории"))
+                        }
+                    }
+                    HoverHandler {
+                        enabled: !!row.model.replyTo
+                        cursorShape: Qt.PointingHandCursor
+                    }
+                }
                 TextEdit {
                     id: body
                     objectName: "message-" + row.model.messageId
@@ -148,6 +201,7 @@ Rectangle {
                     readOnly: true
                     selectByMouse: true
                     selectByKeyboard: true
+                    persistentSelection: true
                     selectionColor: "#325ca5"
                     selectedTextColor: "white"
                     text: row.model.formattedText
@@ -263,6 +317,20 @@ Rectangle {
             }
         }
         RowLayout {
+            visible: !!root.session.chatReply
+            Quote {
+                objectName: "replyDraft"
+                Layout.fillWidth: true
+                text: root.session.chatReply?.quote || ""
+            }
+            IconButton {
+                objectName: "cancelReply"
+                text: qsTr("Отменить ответ")
+                iconName: "close"
+                onClicked: root.session.chatReply = null
+            }
+        }
+        RowLayout {
             IconButton {
                 objectName: "attach"
                 visible: root.session.filesReady
@@ -281,14 +349,16 @@ Rectangle {
                 onAccepted: send()
                 function send() {
                     if (!root.session.reconnecting && text.trim()) {
-                        root.session.backend.chat(text)
+                        const reply = root.session.chatReply
+                        root.session.backend.chat(text, reply?.stanza || "", reply?.actor || "", reply?.quote || "")
+                        root.session.chatReply = null
                         clear()
                     }
                 }
             }
             IconButton {
                 text: qsTr("Отправить")
-                enabled: !root.session.reconnecting
+                enabled: !root.session.reconnecting && !!edit.text.trim()
                 iconName: "send"
                 onClicked: edit.send()
             }

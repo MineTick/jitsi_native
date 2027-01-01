@@ -24,6 +24,7 @@ Item {
     property bool fileBusy: false
     property string previewId
     property string previewImage
+    property var chatReply: null
     property string nickname
     property string invitation
     property bool moderator: false
@@ -173,6 +174,25 @@ Item {
             if (messages.get(i).fileId === id)
                 return i
         return -1
+    }
+
+    function stanzaIndex(id) {
+        if (id) {
+            for (let i = messages.count - 1; i >= 0; --i) {
+                if (messages.get(i).stanzaId === id)
+                    return i
+            }
+        }
+        return -1
+    }
+
+    function quoteText(name, text) {
+        const quote = (name + " · " + text).replace(/\s+/g, " ").trim()
+        let end = 0
+        for (let i = 0; i < 240 && end < quote.length; ++i) {
+            end += quote.codePointAt(end) > 0xffff ? 2 : 1
+        }
+        return end < quote.length ? quote.slice(0, end) + "..." : quote
     }
 
     function replayed(message) {
@@ -399,6 +419,7 @@ Item {
                 break
             case "reconnecting": {
                 const [attempt, cause] = JSON.parse(data)
+                root.chatReply = null
                 root.reconnectAttempt = attempt
                 root.moderator = false
                 root.tiles.setProperty(0, "moderator", false)
@@ -522,6 +543,17 @@ Item {
                 if (root.messages.count >= 500)
                     root.messages.remove(0)
                 message.messageId = message.messageId || ""
+                message.stanzaId = message.stanzaId || ""
+                message.replyTo = message.replyTo || ""
+                message.quote = message.quote || ""
+                if (message.replyTo && !message.quote) {
+                    const target = root.stanzaIndex(message.replyTo)
+                    if (target >= 0) {
+                        const original = root.messages.get(target)
+                        message.quote = root.quoteText(original.name, original.text)
+                    } else
+                        message.quote = qsTr("Исходного сообщения нет в истории")
+                }
                 message.fileId = message.fileId || ""
                 message.fileSize = message.fileSize || 0
                 message.formattedText = message.formattedText || ""
@@ -555,6 +587,7 @@ Item {
                 root.fileBusy = false
                 root.previewId = ""
                 root.previewImage = ""
+                root.chatReply = null
                 root.sharing = "off"
                 root.status = ""
                 root.tiles.clear()
