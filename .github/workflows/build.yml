@@ -19,22 +19,39 @@ jobs:
     needs: [linux, macos]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    container: ubuntu:26.04
     permissions:
       contents: write
     steps:
+      - name: Install release tools with ML-DSA support
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git gh openssl
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: packaging
       - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
+      - name: Sign both builds with ML-DSA-65
+        env:
+          JITSI_UPDATE_SIGNING_KEY: ${{ secrets.JITSI_UPDATE_SIGNING_KEY }}
+          VERSION: ${{ needs.linux.outputs.version }}
+          MACOS_VERSION: ${{ needs.macos.outputs.version }}
+        shell: bash
+        run: |
+          if [[ -z "$VERSION" || "$VERSION" != "$MACOS_VERSION" ]]; then
+            echo "::error::Version mismatch (Linux '$VERSION', macOS '$MACOS_VERSION')"
+            exit 1
+          fi
+          bash packaging/sign-updates.sh "v$VERSION"
       - name: Publish both builds
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           LINUX_VERSION: ${{ needs.linux.outputs.version }}
-          MACOS_VERSION: ${{ needs.macos.outputs.version }}
         run: |
-          if [[ -z "$LINUX_VERSION" || "$LINUX_VERSION" != "$MACOS_VERSION" ]]; then
-            echo "::error::Version mismatch (Linux '$LINUX_VERSION', macOS '$MACOS_VERSION')"
-            exit 1
-          fi
           tag="v$LINUX_VERSION"
           if published=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" \
               --json isDraft,targetCommitish --jq 'select(.isDraft == false) | .targetCommitish') && [[ "$published" == "$GITHUB_SHA" ]]; then
@@ -44,4 +61,4 @@ jobs:
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --prerelease --title "Jitsi Native · $tag" \
             --notes "Сборка ветки main из коммита $GITHUB_SHA." \
-            Jitsi-Native-Linux-x86_64.tar.gz Jitsi-Native-Monterey-x86_64.dmg
+            Jitsi-Native-Linux-x86_64.tar.gz Jitsi-Native-Monterey-x86_64.dmg update-v1.json update-v1.sig
