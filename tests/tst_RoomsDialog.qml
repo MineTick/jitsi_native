@@ -36,6 +36,32 @@ TestCase {
             onSelected: link => root.selected = link
         }
     }
+    function test_slideFromBottom() {
+        const dialog = createTemporaryObject(panel, root)
+        const overlay = dialog.parent
+        const height = Math.min(570, overlay.height - 32)
+        function checkPosition() {
+            const top = dialog.background.mapToItem(overlay, 0, 0)
+            compare(dialog.opacity, 1)
+            compare(dialog.scale, 1)
+            compare(dialog.height, height)
+            fuzzyCompare(top.x, (overlay.width - dialog.width) / 2, 1)
+            fuzzyCompare(top.y, overlay.height - (overlay.height + height) * dialog.reveal / 2, 1)
+        }
+        checkPosition()
+        tryVerify(() => dialog.reveal > 0)
+        checkPosition()
+        tryCompare(dialog, "opened", true)
+        compare(dialog.reveal, 1)
+        checkPosition()
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => dialog.reveal < 1)
+        if (dialog.visible)
+            checkPosition()
+        tryCompare(dialog, "visible", false)
+        compare(dialog.reveal, 0)
+    }
+
     function test_namesWhenReopening() {
         const office = "https://meet.example/office"
         const home = "https://meet.example/home"

@@ -3,7 +3,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
-PanelDialog {
+SlidingDialog {
     id: root
     required property var session
     property bool loading: true
@@ -62,12 +62,12 @@ PanelDialog {
         enabled: !root.loading
         leftPadding: 46
         rightPadding: 36
-        popup.enter: Transition { Tween { property: "opacity"; from: 0; to: 1; ms: 150 } }
-        popup.exit: Transition { Tween { property: "opacity"; to: 0; ms: 100 } }
+        popup.enter: Transition { Tween { property: "opacity"; from: 0; to: 1; duration: Theme.durationReveal } }
+        popup.exit: Transition { Tween { property: "opacity"; to: 0; duration: Theme.durationDismiss } }
         palette {
-            buttonText: "#f7f7ff"
-            text: "#f7f7ff"
-            windowText: "#f7f7ff"
+            buttonText: Theme.textPrimary
+            text: Theme.textPrimary
+            windowText: Theme.textPrimary
             window: "#282b42"
             base: "#282b42"
             dark: "#bcb9ee"
@@ -78,8 +78,8 @@ PanelDialog {
             radius: 10
             color: picker.hovered ? "#333651" : "#292c44"
             border.color: picker.activeFocus ? "#9994ff" : "#4a4e70"
-            Behavior on color { Tween { ms: 120 } }
-            Behavior on border.color { Tween { ms: 150 } }
+            Behavior on color { Tween {} }
+            Behavior on border.color { Tween {} }
             Glyph {
                 anchors.verticalCenter: parent.verticalCenter
                 x: 13
@@ -92,7 +92,7 @@ PanelDialog {
             textFormat: Text.PlainText
             elide: Text.ElideRight
             verticalAlignment: Text.AlignVCenter
-            color: "#f7f7ff"
+            color: Theme.textPrimary
             ToolTip.visible: truncated && picker.hovered && !picker.popup.visible
             ToolTip.text: text
         }
@@ -110,7 +110,7 @@ PanelDialog {
             }
             background: Rectangle {
                 color: option.highlighted ? "#6158d6" : "#282b42"
-                Behavior on color { Tween { ms: 120 } }
+                Behavior on color { Tween {} }
             }
         }
         Accessible.name: label
@@ -170,7 +170,7 @@ PanelDialog {
         ColumnLayout {
             visible: root.sending
             enabled: !root.loading
-            spacing: 8
+            spacing: Theme.spacingS
             Layout.fillWidth: true
             Label { text: bitrate.label; color: "#d0d1e4" }
             Picker {
@@ -259,7 +259,7 @@ PanelDialog {
             id: actions
             x: root.padding
             width: parent.width - 2 * x
-            spacing: 8
+            spacing: Theme.spacingS
             ActionButton {
                 flat: true
                 text: qsTr("Обновить")

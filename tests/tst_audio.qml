@@ -126,7 +126,10 @@ TestCase {
     function test_shortWindow() {
         const dialog = createTemporaryObject(panel, root, {session: {backend: stub, book: stub, joined: true}})
         verify(!!dialog, "Component exists")
+        if (!Theme.reducedMotion)
+            compare(dialog.y, dialog.parent.height)
         tryCompare(dialog, "opened", true)
+        fuzzyCompare(dialog.y, (dialog.parent.height - dialog.height) / 2, 1)
         const save = findChild(dialog, "saveAudio")
         verify(!!save, "Object exists")
         compare(save.mapToItem(dialog.parent, 0, save.height).y <= dialog.parent.height, true)

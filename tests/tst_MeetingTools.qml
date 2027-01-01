@@ -22,9 +22,9 @@ Item {
     }
 
     TestCase {
+        property var tools
         name: "MeetingTools"
         when: windowShown
-        property var tools
 
         function init() {
             room.join("https://meet.example/private-room?jwt=secret", "Me", "")
@@ -102,6 +102,10 @@ Item {
             tools.updateStats({streams: [], rtt: 80}, now - 90000)
             tools.updateStats({streams: [], rtt: 42}, now)
             tools.click()
+            const panel = findChild(tools, "statisticsPanel")
+            verify(!!panel, "Statistics dialog")
+            if (!Theme.reducedMotion)
+                compare(panel.y, panel.parent.height)
             const show = findChild(tools, "showGraphs")
             verify(!!show, "Object exists")
             show.click()
@@ -109,10 +113,9 @@ Item {
             const charts = findChild(tools, "networkHistory")
             verify(!!charts, "Object exists")
             compare(charts.samples.length, 2)
-            const panel = findChild(tools, "statisticsPanel")
-            verify(!!panel, "Statistics dialog")
             tryCompare(panel, "opened", true)
             verify(panel.width <= root.width && panel.height <= root.height)
+            fuzzyCompare(panel.y, (panel.parent.height - panel.height) / 2, 1)
             const trace = findChild(charts, "trace-rtt")
             verify(!!trace, "RTT history")
             mouseMove(trace, -10, trace.height / 2)

@@ -7,12 +7,13 @@ import "../qml/components"
 
 TestCase {
     id: root
+    property var changes: []
+    readonly property url path: StandardPaths.writableLocation(StandardPaths.TempLocation)
+        + "/jitsi-display-" + Date.now() + ".ini"
     name: "KeepScreenOn"
     width: 760
     height: 540
     when: windowShown
-    readonly property url path: StandardPaths.writableLocation(StandardPaths.TempLocation)
-        + "/jitsi-display-" + Date.now() + ".ini"
 
     QtObject {
         id: stub
@@ -26,7 +27,6 @@ TestCase {
         }
         function save_audio() { return "" }
     }
-    property var changes: []
     Component {
         id: session
         Session {

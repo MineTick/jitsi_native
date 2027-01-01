@@ -3,7 +3,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
-PanelDialog {
+SlidingDialog {
     id: root
     required property var session
     readonly property var book: session.book
@@ -116,7 +116,7 @@ PanelDialog {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     onClicked: root.choose(row.modelData)
-                    background: Rectangle { radius: 8; color: savedRoom.hovered || savedRoom.visualFocus ? "#383838" : "transparent" }
+                    background: Rectangle { radius: Theme.radiusL; color: savedRoom.hovered || savedRoom.visualFocus ? "#383838" : "transparent" }
                     contentItem: Column {
                         spacing: 3
                         Label {

@@ -223,7 +223,7 @@ ActionButton {
         }
     }
 
-    PanelDialog {
+    SlidingDialog {
         id: panel
         objectName: "statisticsPanel"
         width: Math.min(646, parent.width - 32)
@@ -287,7 +287,6 @@ ActionButton {
                     text: qsTr("Показывать мою задержку участникам этой встречи")
                     enabled: root.session.joined
                     onToggled: root.session.backend.share_rtt(checked)
-                    Layout.fillWidth: true
                 }
                 ActionButton {
                     objectName: "rejoinMeeting"
@@ -371,7 +370,7 @@ ActionButton {
                     live: root.previousTime > 0
                 }
             }
-            Rectangle { implicitHeight: 1; color: "#3d3d3d"; Layout.fillWidth: true }
+            Rectangle { implicitHeight: 1; color: Theme.borderColor; Layout.fillWidth: true }
             RowLayout {
                 Label {
                     text: qsTr("Мой таймер")
