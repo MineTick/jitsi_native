@@ -567,6 +567,7 @@ mod tests {
                         peer.pin_mut().candidate(event.id, &candidate);
                     }
                     "ice-failed" => anyhow::bail!("ICE connection failed"),
+                    "peer-failed" => anyhow::bail!("WebRTC connection failed"),
                     "stats" if i == 1 => {
                         let report: serde_json::Value = serde_json::from_str(&event.value)?;
                         outgoing = Some(report["send"].clone());

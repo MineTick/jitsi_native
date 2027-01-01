@@ -486,6 +486,7 @@ struct Room<'a> {
     route: IceRoute,
     udp_hint: UdpHint,
     tried_udp_on_stall: bool,
+    last_auto_failure: Option<Instant>,
     early_failures: u8,
     restart_allowed: Instant,
     pending_restart: Option<String>,
@@ -534,6 +535,7 @@ impl<'a> Room<'a> {
             route: IceRoute::Auto,
             udp_hint: UdpHint::None,
             tried_udp_on_stall: false,
+            last_auto_failure: None,
             early_failures: 0,
             restart_allowed: Instant::now(),
             pending_restart: None,
@@ -575,8 +577,14 @@ impl<'a> Room<'a> {
         let resume_relay = self.route != IceRoute::Auto
             && match &self.call {
                 Some(call) => call.stable() && call.disconnected.is_none(),
-                // Skip failed UDP routes after exhausting the restart budget
-                None => self.had_media && (self.reconnecting || self.early_failures >= 3),
+                // XMPP can close during a route change
+                None => {
+                    self.had_media
+                        && (self.reconnecting
+                            || self.early_failures >= 3
+                            || self.restarting_until.is_some()
+                            || self.pending_restart.is_some())
+                }
             };
         if let Some(call) = self.call.take() {
             if resume_relay {
@@ -590,6 +598,7 @@ impl<'a> Room<'a> {
             reconnecting: true,
             had_media: resume_relay,
             tried_udp_on_stall: self.tried_udp_on_stall,
+            last_auto_failure: self.last_auto_failure,
             route: if resume_relay {
                 self.route
             } else {
@@ -2254,10 +2263,24 @@ impl<'a> Room<'a> {
             "media-reset",
             format!("ice={:?} cause={cause} connectedMs={age}", self.route),
         );
-        let next = if cause == "tcp-stalled" {
+        let auto_failure = self.route == IceRoute::Auto
+            && self.join.relay_mode.is_empty()
+            && matches!(cause, "ice-failed" | "peer-failed")
+            && call.connected_at.is_some();
+        let stable = call.stable();
+        let repeated_auto = auto_failure
+            && stable
+            && self
+                .last_auto_failure
+                .is_some_and(|last| last.elapsed() <= Duration::from_secs(300))
+            && self.fallback_route() == Some(IceRoute::UdpRelay);
+        if auto_failure && stable {
+            self.last_auto_failure = Some(Instant::now());
+        }
+        let next = if cause == "tcp-stalled" || repeated_auto {
             self.early_failures = 0;
             Some(IceRoute::UdpRelay)
-        } else if call.stable() {
+        } else if stable {
             self.early_failures = 0;
             Some(self.resume_route(&call))
         } else {
@@ -2272,19 +2295,15 @@ impl<'a> Room<'a> {
             }
         };
         let retry = call.bridge_id.as_deref().zip(next);
-        if self.udp_hint == UdpHint::Preferred && self.route == IceRoute::UdpRelay && !call.stable()
-        {
+        if self.udp_hint == UdpHint::Preferred && self.route == IceRoute::UdpRelay && !stable {
             if recent_udp(&self.join.udp_hint_path, self.server)
                 && !ffi::save_download(&self.join.udp_hint_path, &[])
             {
                 transport::video_log("ICE UDP cache clear failed", 1);
             }
             self.udp_hint = UdpHint::Failed;
-        } else if self.route == IceRoute::Auto
-            && cause == "ice-failed"
-            && call.connected_at.is_some()
-            && !call.stable()
-            && self.join.relay_mode.is_empty()
+        } else if auto_failure
+            && !stable
             && retry.is_some_and(|(_, route)| route == IceRoute::UdpRelay)
             && !self.join.udp_hint_path.is_empty()
         {
@@ -2477,7 +2496,24 @@ impl<'a> Room<'a> {
 
     fn media_events(&mut self, events: impl Iterator<Item = Event>) -> Result<()> {
         let mut events = events.peekable();
+        let mut failure = None;
         while let Some(event) = events.next() {
+            // A single batch can include the failure and its recovery
+            match event.kind.as_str() {
+                "ice-failed" => {
+                    failure = Some(event);
+                    continue;
+                }
+                "peer-failed" => {
+                    failure.get_or_insert(event);
+                    continue;
+                }
+                "connected" if failure.take().is_some() => {
+                    emit(self.window, "diagnostic", "webrtc recovered-before-reset");
+                }
+                "error" | "tcp-stalled" if failure.is_some() => break,
+                _ => {}
+            }
             if event.kind != "ice" {
                 self.media(event)?;
                 continue;
@@ -2544,6 +2580,9 @@ impl<'a> Room<'a> {
                 call.checks = IceChecks::AwaitingAck(id);
             }
         }
+        if let Some(event) = failure {
+            self.media(event)?;
+        }
         Ok(())
     }
 
@@ -2570,6 +2609,7 @@ impl<'a> Room<'a> {
             }
             "latency" => call.peer.pin_mut().recalculate_latency(),
             "ice-failed" => return self.media_failed("ice-failed"),
+            "peer-failed" => return self.media_failed("peer-failed"),
             "ice-disconnected" if call.setup.is_none() && call.disconnected.is_none() => {
                 call.disconnected = Some(after(5));
                 self.status("Восстанавливаем медиасвязь...");

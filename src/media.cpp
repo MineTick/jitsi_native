@@ -1040,13 +1040,16 @@ void iceState(GstElement *rtc, GParamSpec *, Context *ctx) {
 
 void state(GstElement *rtc, GParamSpec *, Context *ctx) {
   GstWebRTCPeerConnectionState state;
-  g_object_get(rtc, "connection-state", &state, nullptr);
+  GstWebRTCICEConnectionState ice;
+  g_object_get(rtc, "connection-state", &state, "ice-connection-state", &ice,
+               nullptr);
   if (state == GST_WEBRTC_PEER_CONNECTION_STATE_CONNECTED)
     ctx->send("connected");
   if (state == GST_WEBRTC_PEER_CONNECTION_STATE_DISCONNECTED)
     ctx->send("ice-disconnected");
   if (state == GST_WEBRTC_PEER_CONNECTION_STATE_FAILED)
-    ctx->send("ice-failed");
+    ctx->send(ice == GST_WEBRTC_ICE_CONNECTION_STATE_FAILED ? "ice-failed"
+                                                            : "peer-failed");
 }
 
 void stop(GstElement *&pipeline) {
