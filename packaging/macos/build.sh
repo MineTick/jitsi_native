@@ -98,8 +98,12 @@ if [[ -n ${GITHUB_OUTPUT:-} ]]; then
 fi
 # The inspector must match the plugin architecture even on an Apple Silicon host.
 ditto --arch x86_64 "$gst/bin/gst-inspect-1.0" "$work/gst-inspect-1.0"
-for element in webrtcbin nicesrc dtlssrtpenc opusenc vp8enc osxaudiosrc osxaudiosink avfvideosrc \
-    audiomixer audiobuffersplit webrtcdsp webrtcechoprobe wavparse; do
+for element in appsrc appsink clocksync webrtcbin nicesrc dtlssrtpenc srtpenc sctpenc \
+    rtpbin rtpfunnel rtpredenc rtprtxreceive rtpulpfecdec \
+    osxaudiosrc osxaudiosink audiomixer audioconvert audioresample volume opusenc opusdec \
+    audiobuffersplit webrtcdsp webrtcechoprobe wavparse audiotestsrc \
+    avfvideosrc videoconvertscale videorate videotestsrc vp8enc vp8dec vp9enc vp9dec \
+    x264enc openh264enc h264parse avdec_h264 h265parse avdec_h265; do
     if ! env -i HOME="$work/home" PATH=/usr/bin:/bin GST_REGISTRY="$work/plugins.bin" \
         DYLD_LIBRARY_PATH="$bundle/lib" \
         GST_PLUGIN_SYSTEM_PATH="$bundle/lib/gstreamer-1.0" \
@@ -135,6 +139,8 @@ ln -s /Applications "$work/image/Applications"
 dmg=Jitsi-Native-Monterey-x86_64.dmg
 hdiutil create -volname "Jitsi Native" -srcfolder "$work/image" -format UDZO "$work/$dmg"
 hdiutil verify "$work/$dmg"
+du -sk "$bundle" "$app"
+stat -f '%N: %z bytes' "$work/$dmg"
 wait "$test_run"
 mv "$work/$dmg" "target/$dmg"
 printf 'Приложение %s\nОбраз %s\n' "$app" "$PWD/target/$dmg"
