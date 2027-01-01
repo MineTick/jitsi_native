@@ -41,7 +41,8 @@ rust::String preview_image(rust::Slice<const uint8_t> data) {
   input.open(QIODevice::ReadOnly);
   QImageReader reader(&input);
   const auto format = reader.format();
-  if (format != "png" && format != "jpeg" && format != "webp" && format != "gif")
+  if (format != "png" && format != "jpeg" && format != "webp" &&
+      format != "gif")
     return {};
   const auto size = reader.size();
   if (size.isEmpty() || qint64(size.width()) * size.height() > 32000000)
@@ -106,7 +107,8 @@ QString random_room() {
 }
 
 QString udp_hint_path() {
-  const auto dir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+  const auto dir =
+      QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
   if (dir.isEmpty() || !QDir().mkpath(dir))
     return {};
   return dir + "/last-udp";
@@ -152,7 +154,7 @@ static void setupEmojiFont() {
 #endif
 }
 
-int run_desktop() {
+int run_desktop(bool check) {
   static int argc = 1;
   static char name[] = "jitsi-native";
   static char *argv[] = {name, nullptr};
@@ -174,9 +176,10 @@ int run_desktop() {
                    [&] { display.setActive(conference.getInhibit_display()); });
   QQmlApplicationEngine engine;
   engine.addImageProvider("video", new Frames);
-  engine.setInitialProperties({{"backend", QVariant::fromValue(&conference)}});
+  engine.setInitialProperties(
+      {{"backend", QVariant::fromValue(&conference)}, {"visible", !check}});
   engine.load(QUrl("qrc:/qml/main.qml"));
   if (engine.rootObjects().isEmpty())
     return 1;
-  return app.exec();
+  return check ? 0 : app.exec();
 }

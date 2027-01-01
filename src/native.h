@@ -58,7 +58,7 @@ AudioOptions audio_options();
 AudioChange save_audio_devices(rust::Str input, rust::Str output, bool sounds,
                                bool chat_sounds, AudioOptions options);
 void play_sound(rust::Slice<const uint8_t> wav, bool chat);
-int run_desktop();
+int run_desktop(bool check);
 void copy_text(const QString &link);
 class QImage;
 QImage clipboard_image();

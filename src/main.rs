@@ -5,17 +5,21 @@ mod media;
 mod portal;
 mod transport;
 mod ui;
+mod updates;
 mod xmpp;
 
 fn main() {
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg == "--version")
-    {
+    let arg = std::env::args_os().nth(1);
+    if arg.as_ref().is_some_and(|arg| arg == "--version") {
         println!("{}", env!("JITSI_VERSION"));
         return;
     }
     cxx_qt::init_crate!(cxx_qt_lib);
     media::ffi::init_gst();
-    std::process::exit(ui::ffi::run_desktop());
+    let check = arg.is_some_and(|arg| arg == "--verify-update");
+    let status = ui::ffi::run_desktop(check);
+    if check && status == 0 {
+        println!("{}", env!("JITSI_VERSION"));
+    }
+    std::process::exit(status);
 }

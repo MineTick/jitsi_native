@@ -1,3 +1,4 @@
+use crate::updates::{self, Action, Update};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QString, QStringList};
 use std::pin::Pin;
@@ -17,7 +18,7 @@ pub mod ffi {
         include!("cxx-qt-lib/qstringlist.h");
         type QStringList = cxx_qt_lib::QStringList;
         include!("jitsi-native/src/native.h");
-        fn run_desktop() -> i32;
+        fn run_desktop(check: bool) -> i32;
         fn copy_text(link: &QString);
         fn clipboard_image() -> QImage;
         fn screenshot_png(image: &QImage, preview: bool) -> QByteArray;
@@ -30,6 +31,10 @@ pub mod ffi {
         #[qproperty(bool, inhibit_display)]
         type Conference = super::Controller;
 
+        #[qinvokable]
+        fn updates_supported(self: &Conference) -> bool;
+        #[qinvokable]
+        fn request_update(self: Pin<&mut Conference>, action: &QString) -> bool;
         #[qinvokable]
         fn join(
             self: Pin<&mut Conference>,
@@ -162,6 +167,8 @@ pub struct Join {
 
 #[derive(Default)]
 pub struct Controller {
+    updating: Option<Action>,
+    pending_update: Option<Update>,
     screenshot: Option<cxx_qt_lib::QImage>,
     inhibit_display: bool,
     tx: Option<mpsc::UnboundedSender<Command>>,
@@ -197,6 +204,61 @@ fn log_file_is_local_and_utf8() -> std::io::Result<()> {
 }
 
 impl ffi::Conference {
+    fn updates_supported(&self) -> bool {
+        updates::supported()
+    }
+
+    fn request_update(mut self: Pin<&mut Self>, action: &QString) -> bool {
+        let action = match action.to_string().as_str() {
+            "check" => Action::Check,
+            "download" => Action::Download,
+            "install" => Action::Install,
+            "restart" => Action::Restart,
+            _ => return false,
+        };
+        if self.updating.is_some() || (action.installing() && self.tx.is_some()) {
+            return false;
+        }
+        let mut state = self.as_mut().rust_mut();
+        state.updating = Some(action);
+        let pending = state.pending_update.take();
+        let thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(anyhow::Error::from)
+                .and_then(|rt| {
+                    rt.block_on(updates::run(action, pending, |received| {
+                        let _ = thread.queue(move |object| {
+                            object.update(
+                                "update-progress".into(),
+                                QString::from(received.to_string().as_str()),
+                            );
+                        });
+                    }))
+                });
+            let _ = thread.queue(move |mut object| {
+                let mut state = object.as_mut().rust_mut();
+                state.updating = None;
+                let data = match result {
+                    Ok(Some(update)) => {
+                        let data = update.description();
+                        state.pending_update = Some(update);
+                        data
+                    }
+                    Ok(None) => serde_json::json!({"installed":action.installing()}),
+                    Err(error) if error.is::<reqwest::Error>() => serde_json::json!({
+                        "error":"Не удалось связаться с GitHub. Проверьте подключение к интернету."
+                    }),
+                    Err(error) => serde_json::json!({"error":error.to_string()}),
+                };
+                object.update("updates".into(), QString::from(data.to_string().as_str()));
+            });
+        });
+        true
+    }
+
     fn join(
         mut self: Pin<&mut Self>,
         link: &QString,
@@ -206,7 +268,7 @@ impl ffi::Conference {
         mic: bool,
         camera: bool,
     ) {
-        if self.tx.is_some() {
+        if self.tx.is_some() || self.updating.is_some_and(Action::installing) {
             return;
         }
         let (tx, rx) = mpsc::unbounded_channel();
