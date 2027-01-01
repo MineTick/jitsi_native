@@ -1,6 +1,7 @@
 use super::{emit, escape, ffi, json, send, Client, Duration, Node, Room, Stage, DISCO_INFO};
 use crate::config::{read_body, read_bytes};
 use anyhow::{ensure, Context, Result};
+use cxx_qt_lib::QImage;
 use serde_json::Value;
 use std::{io::Read, path::PathBuf, time::SystemTime};
 use tokio::{sync::oneshot, task::JoinSet, time::timeout};
@@ -164,6 +165,7 @@ impl Room<'_> {
         http: &Client,
         id: String,
         location: String,
+        image: Option<QImage>,
     ) -> Result<()> {
         let service = self
             .server
@@ -183,7 +185,16 @@ impl Room<'_> {
             .unwrap()
             .pop_if_empty()
             .extend(["sessions", &self.files.meeting, "files"]);
-        let path = if location.is_empty() {
+        let path = if image.is_some() {
+            ensure!(
+                id.is_empty() && location.is_empty(),
+                "Некорректное вложение"
+            );
+            Some(PathBuf::from(format!(
+                "Screenshot-{:08x}.png",
+                fastrand::u32(..)
+            )))
+        } else if location.is_empty() {
             None
         } else {
             Some(
@@ -225,9 +236,10 @@ impl Room<'_> {
                 .context("Сервис файлов не ответил")?
                 .context("Нет доступа к файлам встречи")?;
             if let Some(metadata) = upload {
-                let (metadata, content_type, body) =
-                    tokio::task::spawn_blocking(move || multipart(path.unwrap(), metadata, limit))
-                        .await??;
+                let (metadata, content_type, body) = tokio::task::spawn_blocking(move || {
+                    multipart(path.unwrap(), image, metadata, limit)
+                })
+                .await??;
                 let response = http
                     .post(endpoint)
                     .bearer_auth(token)
@@ -310,23 +322,38 @@ impl Room<'_> {
     }
 }
 
-fn multipart(path: PathBuf, mut metadata: Value, limit: usize) -> Result<(Value, String, Vec<u8>)> {
+fn multipart(
+    path: PathBuf,
+    image: Option<QImage>,
+    metadata: Value,
+    limit: usize,
+) -> Result<(Value, String, Vec<u8>)> {
+    if let Some(image) = image {
+        let png = crate::ui::ffi::screenshot_png(&image, false);
+        ensure!(!png.is_empty(), "Не удалось подготовить изображение");
+        return pack_file(png.as_slice(), png.as_slice().len() as u64, metadata, limit);
+    }
     let file = std::fs::File::open(path).context("Не удалось открыть файл")?;
     let info = file.metadata()?;
     ensure!(info.is_file(), "Выберите обычный файл");
-    ensure!(
-        info.len() <= limit as u64,
-        "Файл превышает лимит в {} байт",
-        limit
-    );
-    metadata["fileSize"] = json!(info.len());
+    pack_file(file, info.len(), metadata, limit)
+}
+
+fn pack_file(
+    reader: impl Read,
+    len: u64,
+    mut metadata: Value,
+    limit: usize,
+) -> Result<(Value, String, Vec<u8>)> {
+    ensure!(len <= limit as u64, "Файл превышает лимит в {} байт", limit);
+    metadata["fileSize"] = json!(len);
     let boundary = format!("JitsiNative{:032x}", fastrand::u128(..));
     let name = metadata["fileName"].as_str().unwrap().replace('"', "%22");
     let mut body = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"metadata\"\r\n\r\n{metadata}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n").into_bytes();
     let end = format!("\r\n--{boundary}--\r\n");
-    body.try_reserve_exact(info.len() as usize + end.len())?;
-    let n = file.take(info.len() + 1).read_to_end(&mut body)?;
-    ensure!(n as u64 == info.len(), "Размер файла изменился");
+    body.try_reserve_exact(len as usize + end.len())?;
+    let n = reader.take(len + 1).read_to_end(&mut body)?;
+    ensure!(n as u64 == len, "Размер файла изменился");
     body.extend_from_slice(end.as_bytes());
     Ok((
         metadata,
@@ -340,16 +367,42 @@ mod tests {
     use super::*;
     use base64::{engine::general_purpose::STANDARD, Engine};
 
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+    #[test]
+    fn pasted_image_uses_full_size_and_limit() -> Result<()> {
+        let image = QImage::from_data(&STANDARD.decode(PNG)?, Some("PNG"))
+            .unwrap()
+            .scaled_to_width(640, cxx_qt_lib::TransformationMode::FastTransformation);
+        let preview = crate::ui::ffi::screenshot_png(&image, true);
+        assert_eq!(
+            QImage::from_data(preview.as_slice(), Some("PNG"))
+                .unwrap()
+                .width(),
+            512
+        );
+        let file = json!({"fileName":"Screenshot.png"});
+        assert!(multipart(PathBuf::new(), Some(image.clone()), file.clone(), 10).is_err());
+        let (meta, _, data) = multipart(PathBuf::new(), Some(image), file, 128 * 1024)?;
+        let start = data
+            .windows(4)
+            .position(|bytes| bytes == b"\x89PNG")
+            .unwrap();
+        let png = &data[start..start + meta["fileSize"].as_u64().unwrap() as usize];
+        assert_eq!(QImage::from_data(png, Some("PNG")).unwrap().width(), 640);
+        Ok(())
+    }
+
     #[test]
     fn file_bytes_and_preview() -> Result<()> {
-        let png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")?;
+        let png = STANDARD.decode(PNG)?;
         assert!(ffi::preview_image(&png).starts_with("iVBOR"));
         assert!(ffi::preview_image(b"not an image").is_empty());
         let path = std::env::temp_dir().join(format!("jitsi-test-{:x}.png", fastrand::u128(..)));
         assert!(ffi::save_download(path.to_str().unwrap(), &png));
         let file = json!({"fileName":"пример.png"});
-        assert!(multipart(path.clone(), file.clone(), 10).is_err());
-        let (meta, ty, data) = multipart(path.clone(), file, 256)?;
+        assert!(multipart(path.clone(), None, file.clone(), 10).is_err());
+        let (meta, ty, data) = multipart(path.clone(), None, file, 256)?;
         std::fs::remove_file(path)?;
         assert_eq!(meta["fileSize"], png.len());
         assert!(ty.starts_with("multipart/form-data; boundary="));

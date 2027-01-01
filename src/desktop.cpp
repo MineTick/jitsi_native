@@ -80,6 +80,27 @@ void copy_text(const QString &link) {
   QGuiApplication::clipboard()->setText(link);
 }
 
+QImage clipboard_image() { return QGuiApplication::clipboard()->image(); }
+
+QByteArray screenshot_png(const QImage &image, bool preview) {
+  if (image.isNull() || qint64(image.width()) * image.height() > 32000000)
+    return {};
+  const auto scaled = preview && (image.width() > 512 || image.height() > 512)
+                          ? image.scaled(512, 512, Qt::KeepAspectRatio,
+                                         Qt::SmoothTransformation)
+                          : image;
+  const auto rgba = scaled.convertToFormat(QImage::Format_RGBA8888);
+  if (rgba.isNull())
+    return {};
+  // Send only pixels, without any text metadata from the clipboard.
+  const QImage pixels(rgba.constBits(), rgba.width(), rgba.height(),
+                      rgba.bytesPerLine(), rgba.format());
+  QBuffer output;
+  if (!output.open(QIODevice::WriteOnly) || !pixels.save(&output, "PNG"))
+    return {};
+  return output.data();
+}
+
 QString random_room() {
   return QUuid::createUuid().toString(QUuid::WithoutBraces);
 }

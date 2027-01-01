@@ -8,6 +8,10 @@ pub const EMOJI_CATALOG: &str = include_str!("../emoji/catalog.tsv");
 #[cxx_qt::bridge]
 pub mod ffi {
     unsafe extern "C++" {
+        include!("cxx-qt-lib/qimage.h");
+        type QImage = cxx_qt_lib::QImage;
+        include!("cxx-qt-lib/qbytearray.h");
+        type QByteArray = cxx_qt_lib::QByteArray;
         include!("cxx-qt-lib/qstring.h");
         type QString = cxx_qt_lib::QString;
         include!("cxx-qt-lib/qstringlist.h");
@@ -15,6 +19,8 @@ pub mod ffi {
         include!("jitsi-native/src/native.h");
         fn run_desktop() -> i32;
         fn copy_text(link: &QString);
+        fn clipboard_image() -> QImage;
+        fn screenshot_png(image: &QImage, preview: bool) -> QByteArray;
         fn random_room() -> QString;
         fn udp_hint_path() -> QString;
         fn save_frame(ssrc: u32) -> QString;
@@ -74,6 +80,10 @@ pub mod ffi {
             quote: &QString,
         );
         #[qinvokable]
+        fn paste_image(self: Pin<&mut Conference>, ready: bool) -> bool;
+        #[qinvokable]
+        fn finish_image(self: Pin<&mut Conference>, send: bool);
+        #[qinvokable]
         fn chat_sound(self: &Conference);
         #[qinvokable]
         fn transfer_file(self: &Conference, id: &QString, location: &QString);
@@ -131,7 +141,7 @@ pub enum Command {
         quote: String,
     },
     ChatSound,
-    Transfer(String, String),
+    Transfer(String, String, Option<cxx_qt_lib::QImage>),
     React(String, String),
     Rejoin,
     Leave,
@@ -152,6 +162,7 @@ pub struct Join {
 
 #[derive(Default)]
 pub struct Controller {
+    screenshot: Option<cxx_qt_lib::QImage>,
     inhibit_display: bool,
     tx: Option<mpsc::UnboundedSender<Command>>,
 }
@@ -208,6 +219,9 @@ impl ffi::Conference {
                 return;
             }
             let _ = thread.queue(move |mut object| {
+                if matches!(kind, "end" | "reconnecting") {
+                    object.as_mut().rust_mut().screenshot = None;
+                }
                 if kind == "end" {
                     object.as_mut().rust_mut().tx = None;
                 }
@@ -409,9 +423,46 @@ impl ffi::Conference {
         }
     }
 
+    fn paste_image(mut self: Pin<&mut Self>, ready: bool) -> bool {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let image = ffi::clipboard_image();
+        if image.is_null() {
+            return false;
+        }
+        if !ready {
+            self.update("warning".into(), "Обмен файлами сейчас недоступен".into());
+            return true;
+        }
+        let preview = ffi::screenshot_png(&image, true);
+        if preview.is_empty() {
+            self.update(
+                "warning".into(),
+                "Не удалось вставить изображение. Максимум 32 мегапикселя.".into(),
+            );
+            return true;
+        }
+        self.as_mut().rust_mut().screenshot = Some(image);
+        self.update(
+            "image-draft".into(),
+            STANDARD.encode(preview.as_slice()).as_str().into(),
+        );
+        true
+    }
+
+    fn finish_image(mut self: Pin<&mut Self>, send: bool) {
+        let image = self.as_mut().rust_mut().screenshot.take();
+        if let (true, Some(tx), Some(image)) = (send, &self.tx, image) {
+            let _ = tx.send(Command::Transfer(String::new(), String::new(), Some(image)));
+        }
+    }
+
     fn transfer_file(&self, id: &QString, location: &QString) {
         if let Some(tx) = &self.tx {
-            let _ = tx.send(Command::Transfer(id.to_string(), location.to_string()));
+            let _ = tx.send(Command::Transfer(
+                id.to_string(),
+                location.to_string(),
+                None,
+            ));
         }
     }
 

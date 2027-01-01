@@ -60,6 +60,9 @@ AudioChange save_audio_devices(rust::Str input, rust::Str output, bool sounds,
 void play_sound(rust::Slice<const uint8_t> wav, bool chat);
 int run_desktop();
 void copy_text(const QString &link);
+class QImage;
+QImage clipboard_image();
+QByteArray screenshot_png(const QImage &image, bool preview);
 QString random_room();
 QString udp_hint_path();
 QString save_frame(uint32_t ssrc);

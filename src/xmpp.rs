@@ -3146,8 +3146,8 @@ async fn serve(
                     }
                 }
                 Some(Command::ChatSound)=>emit(window,"sound","message"),
-                Some(Command::Transfer(id,location))=>{
-                    if let Err(error)=room.transfer_file(http,id,location) {
+                Some(Command::Transfer(id,location,image))=>{
+                    if let Err(error)=room.transfer_file(http,id,location,image) {
                         emit(window,"warning",error.to_string());
                     }
                 }
