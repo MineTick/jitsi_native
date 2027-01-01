@@ -61,13 +61,21 @@ bash packaging/macos/bundle-gstreamer.sh "$gst" "$contents"
 if [[ -d "$gst/share/licenses" ]]; then
     ditto "$gst/share/licenses" "$bundle/licenses"
 fi
+
+# Thin both universal SDKs before signing, leaving the cached SDKs intact.
+echo "[$(date -u +%T)] Keeping only Intel binaries"
+mv "$app" "$work/universal.app"
+ditto --arch x86_64 "$work/universal.app" "$app"
 echo "[$(date -u +%T)] Checking Monterey compatibility"
 lipo "$bin" -verify_arch x86_64
 otool -arch x86_64 -l "$bin" | awk '$1 == "minos" && $2 ~ /^12\.0(\.0)?$/ { ok=1 } END { exit !ok }'
 find "$contents" -type f \( -name '*.dylib' -o -name '*.so' -o -name gst-plugin-scanner \
     -o \( -name 'Qt*' ! -name '*.*' \) \) \
-    -exec otool -arch x86_64 -l {} + | awk '
+    -exec otool -arch all -hvl {} + | awk '
     /:$/ { file=$0 }
+    $1 == "MH_MAGIC_64" && toupper($2) != "X86_64" {
+        print file, "unexpected architecture", $2; failed=1
+    }
     $1 == "minos" && $2 + 0 >= 12 && $2 !~ /^12\.0(\.0)?$/ {
         print file, "requires macOS", $2; failed=1
     }
@@ -88,12 +96,15 @@ mkdir "$work/home"
 if [[ -n ${GITHUB_OUTPUT:-} ]]; then
     echo "version=$version" >> "$GITHUB_OUTPUT"
 fi
+# The inspector must match the plugin architecture even on an Apple Silicon host.
+ditto --arch x86_64 "$gst/bin/gst-inspect-1.0" "$work/gst-inspect-1.0"
 for element in webrtcbin nicesrc dtlssrtpenc opusenc vp8enc osxaudiosrc osxaudiosink avfvideosrc \
     audiomixer audiobuffersplit webrtcdsp webrtcechoprobe wavparse; do
     if ! env -i HOME="$work/home" PATH=/usr/bin:/bin GST_REGISTRY="$work/plugins.bin" \
+        DYLD_LIBRARY_PATH="$bundle/lib" \
         GST_PLUGIN_SYSTEM_PATH="$bundle/lib/gstreamer-1.0" \
         GST_PLUGIN_SCANNER="$bundle/libexec/gstreamer-1.0/gst-plugin-scanner" \
-        "$gst/bin/gst-inspect-1.0" --exists "$element"; then
+        "$work/gst-inspect-1.0" --exists "$element"; then
         echo "Не найден элемент GStreamer: $element" >&2
         exit 1
     fi
