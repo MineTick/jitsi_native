@@ -152,7 +152,15 @@ pub async fn read_body(response: reqwest::Response) -> Result<String> {
     Ok(String::from_utf8(read_bytes(response, 2_097_152).await?)?)
 }
 
-pub async fn read_bytes(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
+pub async fn read_bytes(response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
+    read_bytes_with_progress(response, limit, |_| {}).await
+}
+
+pub async fn read_bytes_with_progress(
+    mut response: reqwest::Response,
+    limit: usize,
+    mut progress: impl FnMut(usize),
+) -> Result<Vec<u8>> {
     ensure!(
         response.status() == reqwest::StatusCode::OK,
         "HTTP {}",
@@ -168,6 +176,7 @@ pub async fn read_bytes(mut response: reqwest::Response, limit: usize) -> Result
             "Слишком большой ответ сервера"
         );
         bytes.extend_from_slice(&chunk);
+        progress(bytes.len());
     }
     Ok(bytes)
 }
@@ -459,8 +468,16 @@ mod tests {
                 .unwrap()
                 .into()
         };
-        assert_eq!(read_bytes(response(200), 4).await?, payload);
-        assert!(read_bytes(response(200), 3).await.is_err());
+        let mut received = Vec::new();
+        let mut report = |size| received.push(size);
+        assert_eq!(
+            read_bytes_with_progress(response(200), 4, &mut report).await?,
+            payload
+        );
+        assert!(read_bytes_with_progress(response(200), 3, &mut report)
+            .await
+            .is_err());
+        assert_eq!(received, [4]);
         assert!(read_bytes(response(206), 4).await.is_err());
         Ok(())
     }
