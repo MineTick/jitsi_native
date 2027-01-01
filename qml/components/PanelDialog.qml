@@ -7,17 +7,20 @@ Dialog {
     anchors.centerIn: parent
     modal: true
     focus: true
-    background: Rectangle { color: "#141414"; radius: 18; border.color: "#3d3d3d" }
+    background: Rectangle { color: Theme.surface; radius: 18; border.color: Theme.borderColor }
     Overlay.modal: Rectangle {
         color: "#99070812"
-        Behavior on opacity { Tween { ms: 150 } }
+        Behavior on opacity {
+            id: dimmer
+            Tween { duration: dimmer.targetValue ? Theme.durationReveal : Theme.durationDismiss }
+        }
     }
     enter: Transition {
-        Tween { property: "opacity"; from: 0; to: 1; ms: 180 }
-        Tween { property: "scale"; from: 0.96; to: 1 }
+        Tween { property: "opacity"; from: 0; to: 1; duration: Theme.durationReveal }
+        Tween { property: "scale"; from: 0.96; to: 1; duration: Theme.durationReveal }
     }
     exit: Transition {
-        Tween { property: "opacity"; to: 0; ms: 150 }
-        Tween { property: "scale"; to: 0.98; ms: 150 }
+        Tween { property: "opacity"; to: 0; duration: Theme.durationDismiss }
+        Tween { property: "scale"; to: 0.98; duration: Theme.durationDismiss }
     }
 }

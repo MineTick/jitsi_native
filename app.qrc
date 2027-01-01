@@ -6,6 +6,7 @@
   <file>qml/Session.qml</file>
   <file>qml/components/ActionButton.qml</file>
   <file>qml/components/AnimatedSwitch.qml</file>
+  <file>qml/components/UpdatesDialog.qml</file>
   <file>qml/components/Avatar.qml</file>
   <file>qml/components/AudioDialog.qml</file>
   <file>qml/components/AudioRoutes.qml</file>
@@ -32,6 +33,7 @@
   <file>qml/components/RoomBook.qml</file>
   <file>qml/components/RoomsDialog.qml</file>
   <file>qml/components/PanelDialog.qml</file>
+  <file>qml/components/SlidingDialog.qml</file>
   <file>qml/components/ScreenPip.qml</file>
   <file>qml/components/ScreenQuality.qml</file>
   <file>qml/icons/pip.svg</file>
@@ -39,7 +41,10 @@
   <file>qml/components/SpeakerOutline.qml</file>
   <file>qml/components/Tile.qml</file>
   <file>qml/components/VideoImage.qml</file>
+  <file>qml/components/qmldir</file>
+  <file>qml/components/Theme.qml</file>
   <file>qml/components/Tween.qml</file>
+  <file>qml/components/VoiceMeter.qml</file>
   <file>qml/icons/arrow.svg</file>
   <file>qml/icons/alert.svg</file>
   <file>qml/icons/attach.svg</file>
@@ -71,5 +76,8 @@
   <file>qml/icons/settings.svg</file>
   <file>qml/icons/speaker.svg</file>
   <file>qml/icons/waves.svg</file>
+  <file>qml/icons/update.svg</file>
+  <file>qml/icons/update-horizon.svg</file>
+  <file>qml/icons/update-moon.svg</file>
   <file>qml/main.qml</file>
 </qresource></RCC>
