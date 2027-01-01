@@ -10,6 +10,8 @@ ActionButton {
     property double deadline: 0
     property int seconds: 0
     property var samples: ({})
+    property var history: []
+    readonly property int windowMs: 180000
     property double previousTime: 0
     property var streams: []
     property string rtt: "-"
@@ -55,6 +57,7 @@ ActionButton {
         const current = {}
         const rows = []
         const reception = {}
+        let receivedBytes = -1
         let loss = -1
         let lossDetail = ""
         const s = report.send
@@ -71,7 +74,11 @@ ActionButton {
             const prev = samples[stream.ssrc]
             current[stream.ssrc] = {key: stream.key, bytes: stream.bytes, packets: stream.packets, lost: stream.lost}
             const recent = prev?.key === stream.key && elapsed > 0 && elapsed < 15000
-            if (recent && stream.packets >= prev.packets) {
+                && stream.packets >= prev.packets
+            const bytes = recent && stream.bytes >= prev.bytes ? stream.bytes - prev.bytes : -1
+            if (bytes >= 0)
+                receivedBytes = Math.max(0, receivedBytes) + bytes
+            if (recent) {
                 const received = stream.packets - prev.packets
                 const missing = stream.lost >= prev.lost ? stream.lost - prev.lost : -1
                 if (received || missing > 0) {
@@ -94,8 +101,7 @@ ActionButton {
             if (!panel.visible)
                 continue
             const total = stream.packets + stream.lost
-            const rate = recent && stream.bytes >= prev.bytes
-                ? Math.round((stream.bytes - prev.bytes) * 8 / elapsed) + qsTr(" кбит/с") : "-"
+            const rate = bytes >= 0 ? Math.round(bytes * 8 / elapsed) + qsTr(" кбит/с") : "-"
             const lost = total > 0 ? (stream.lost * 100 / total).toFixed(1) + "%" : "-"
             const jitter = stream.jitter === undefined ? "-" : stream.jitter + qsTr(" мс")
             const latency = now - peer.rttTime < 15000 ? peer.rtt + qsTr(" мс") : "-"
@@ -108,16 +114,36 @@ ActionButton {
             session.tiles.set(Number(index), sample)
             jitter = Math.max(jitter, sample.jitter)
         }
-        // Only local metrics belong in the clipboard, never peer rows or keys
+        // Keep only aggregate measurements, never peer rows or keys
+        const rxKbps = receivedBytes < 0 ? -1 : Math.round(receivedBytes * 8 / elapsed)
+        const gap = previousTime === 0 || elapsed > 5000 || elapsed <= 0
+        history = history.filter(p => p.time >= now - windowMs && p.time < now).slice(-359).concat({
+            time: now, gap, rtt: report.rtt ?? -1, jitter, rxLoss: loss, rxKbps,
+            txLoss: s?.loss ?? -1, txKbps: s?.kbps ?? -1
+        })
+        const issues = []
+        if (previousTime && elapsed > 5000)
+            issues.push("stats-gap")
+        if (report.rtt >= 250)
+            issues.push("rtt")
+        if (loss >= 3)
+            issues.push("rx-loss")
+        if (jitter >= 45)
+            issues.push("jitter")
+        if (s?.loss >= 3)
+            issues.push("tx-loss")
         let line = "ice=" + (report.ice ?? "-") + " rttMs=" + (report.rtt ?? "-")
             + " rxLoss%=" + (loss < 0 ? "-" : loss.toFixed(1)) + lossDetail
-            + " jitterMs=" + (jitter < 0 ? "-" : jitter)
+            + " jitterMs=" + (jitter < 0 ? "-" : jitter) + " rxKbps=" + (rxKbps < 0 ? "-" : rxKbps)
+            + " intervalMs=" + (previousTime && elapsed > 0 ? elapsed : "-")
         if (s) {
-            line += " screen=" + s.codec + " " + s.height + "p fps=" + s.fps
-                + " kbps=" + s.kbps + " target=" + s.target + " peakKB=" + s.peakKB
+            line += " screen=" + (s.codec ?? "-") + " " + (s.height ?? "-") + "p fps=" + (s.fps ?? "-")
+                + " kbps=" + (s.kbps ?? "-") + " target=" + (s.target ?? "-") + " peakKB=" + (s.peakKB ?? "-")
                 + " encodeMs=" + (s.encodeMs ?? "-") + " txLoss%=" + (s.loss?.toFixed(1) ?? "-")
-                + " lossAgeS=" + (s.lossAge ?? "-") + " uplink%=" + s.uplink + " viewers%=" + s.viewers
+                + " lossAgeS=" + (s.lossAge ?? "-") + " uplink%=" + (s.uplink ?? "-") + " viewers%=" + (s.viewers ?? "-")
         }
+        if (issues.length)
+            line += " issue=" + issues.join(",")
         session.recordDiagnostic(now, line)
         samples = current
         previousTime = now
@@ -127,7 +153,7 @@ ActionButton {
         rtt = report.rtt === undefined ? "-" : report.rtt + qsTr(" мс")
         sendingRed = report.red ?? session.codec.red ?? false
         outgoing = s ? qsTr("Ваш экран · %1 · %2p · %3 кадр/с · %4 кбит/с (цель %5)")
-            .arg(s.codec).arg(s.height).arg(s.fps).arg(s.kbps).arg(s.target)
+            .arg(s.codec ?? "-").arg(s.height ?? "-").arg(s.fps ?? "-").arg(s.kbps ?? "-").arg(s.target ?? "-")
             + "\n" + qsTr("Кодирование %1 мс · Потери до моста %2")
             .arg(s.encodeMs ?? "-").arg(s.loss === undefined ? "-" : s.loss.toFixed(1) + "%") : ""
     }
@@ -146,11 +172,14 @@ ActionButton {
         }
         function onMediaReset() {
             root.samples = ({})
+            root.previousTime = 0
             root.clearPanel()
         }
         function onJoinedChanged() {
-            if (!root.session.joined)
+            if (!root.session.joined) {
                 shareRtt.checked = false
+                root.history = []
+            }
         }
     }
 
