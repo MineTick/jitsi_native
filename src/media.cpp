@@ -3336,7 +3336,7 @@ void Media::test_echo(bool stereo, bool burst) {
   g_autoptr(GstElement) second = d->mix.audio->attach(456);
   gint64 energy = 0;
   double dryEnergy = 0, onsetDry = 0, onsetWet = 0;
-  double tone = 0;
+  double tone = 0, other = 0, echo = 0;
   int onset = -1;
   bool leaked = false;
   for (int i = 0; i < 1160; ++i) {
@@ -3418,15 +3418,27 @@ void Media::test_echo(bool stereo, bool burst) {
     dryEnergy += dryBlock;
     // Measure the local tone separately so a loud echo cannot pass this check
     if ((i >= 850 && i < 880) || i >= 1110) {
-      double x = 0, y = 0;
+      double x = 0, y = 0, power = 0;
       for (int j = 0; j < 480; ++j) {
         const auto phase = j * 2 * G_PI / 60;
         const auto v = block[j * (stereo ? 2 : 1)];
+        power += v * v;
         x += v * std::cos(phase);
         y += v * std::sin(phase);
       }
-      tone += std::hypot(x, y) * std::sqrt(2.) / 480;
+      const auto local = std::hypot(x, y) * std::sqrt(2.) / 480;
+      tone += local;
+      if (i >= 1110) {
+        other += std::max(0., power / 480 - local * local);
+        echo += dryBlock;
+      }
       if (i == 879 || i == 1159) {
+        if (i == 1159) {
+          g_print("AEC double talk residual=%.1f RMS echo=%.1f RMS\n",
+                  std::sqrt(other / 50), std::sqrt(echo / 50));
+          if (echo <= 0 || other * 10 > echo)
+            throw std::runtime_error("Echo leaked during double talk");
+        }
         const auto rms = tone / (i == 879 ? 30 : 50);
         const int minimum = i == 879 ? 500 : 1000;
         g_print("AEC local speech block=%d output=%.1f RMS minimum=%d RMS\n", i,
