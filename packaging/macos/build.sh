@@ -141,7 +141,7 @@ fi
 # The inspector must match the plugin architecture even on an Apple Silicon host.
 ditto --arch x86_64 "$gst/bin/gst-inspect-1.0" "$work/gst-inspect-1.0"
 for element in appsrc appsink clocksync webrtcbin nicesrc dtlssrtpenc srtpenc sctpenc \
-    rtpbin rtpfunnel rtpredenc rtprtxreceive rtpulpfecdec \
+    rtpbin rtpfunnel rtpredenc rtprtxreceive rtpulpfecdec valve \
     osxaudiosrc osxaudiosink audiomixer audioconvert audioresample volume opusenc opusdec \
     audiobuffersplit webrtcdsp webrtcechoprobe wavparse audiotestsrc \
     avfvideosrc videoconvertscale videorate videotestsrc vp8enc vp8dec vp9enc vp9dec \
@@ -161,7 +161,7 @@ DYLD_LIBRARY_PATH="$bundle/lib" DYLD_FRAMEWORK_PATH="$contents/Frameworks" \
     GST_REGISTRY_1_0="$work/test-plugins.bin" GST_PLUGIN_PATH_1_0="" \
     GST_PLUGIN_SYSTEM_PATH_1_0="$bundle/lib/gstreamer-1.0" \
     GST_PLUGIN_SCANNER_1_0="$bundle/libexec/gstreamer-1.0/gst-plugin-scanner" \
-    cargo test "${cargo_args[@]}" media::tests::microphone_ -- \
+    cargo test "${cargo_args[@]}" microphone_ -- \
         --include-ignored --test-threads=1 --nocapture &
 test_run=$!
 env -i HOME="$work/home" PATH=/usr/bin:/bin DYLD_PRINT_LIBRARIES=1 \
