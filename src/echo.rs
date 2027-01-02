@@ -489,6 +489,10 @@ impl Capture {
 mod tests {
     use super::*;
 
+    fn loopback() -> (Mutex<Option<Render>>, Capture) {
+        (Mutex::new(Some(Render::new())), Capture::new(false))
+    }
+
     #[test]
     fn microphone_output_stopped() {
         let render = Mutex::new(None);
@@ -503,8 +507,7 @@ mod tests {
 
     #[test]
     fn microphone_independent_voice() {
-        let render = Mutex::new(Some(Render::new()));
-        let mut capture = Capture::new(false);
+        let (render, mut capture) = loopback();
         let mut remote = 0_f32;
         let mut local = 0_f32;
         let mut energy = 0.;
@@ -539,10 +542,107 @@ mod tests {
     }
 
     #[test]
+    fn microphone_reply_recovers_without_bypassing_dsp() {
+        let (render, mut capture) = loopback();
+        capture.room.path = Some(0);
+        capture.room.remaining = ROOM_HOLD;
+        capture.room.coupling = 0.1;
+        let mut rng = fastrand::Rng::with_seed(81);
+        let mic: [i16; 480] = array::from_fn(|i| (6000. * (TAU * i as f32 / 60.).sin()) as i16);
+        for i in 0..24 {
+            let speaker = array::from_fn(|_| rng.i16(-4000..4000));
+            render.lock().unwrap().as_mut().unwrap().record(speaker);
+            let reference = capture.reference(&render, &mic, false);
+            if i == 0 || i == 23 {
+                assert_eq!(reference, speaker);
+            } else if i == 11 {
+                assert!(energy(&reference) < energy(&speaker));
+                assert!(energy(&reference) > 0.);
+            }
+            let mut processed = if i < 12 { [0; 480] } else { mic };
+            capture.suppress(&mut processed);
+            if i < 12 {
+                assert_eq!(processed, [0; 480]);
+            }
+        }
+    }
+
+    #[test]
+    fn microphone_first_reference_after_silence() {
+        let (render, mut capture) = loopback();
+        let mut playback = render.lock().unwrap();
+        let speaker = playback.as_mut().unwrap();
+        speaker.record([1000; 960]);
+        for _ in 0..HISTORY {
+            speaker.record([0; 960]);
+        }
+        capture.cursor = speaker.written - 1;
+        capture.delay = 96;
+        drop(playback);
+        let mic = [0; 480];
+        capture.reference(&render, &mic, false);
+        render.lock().unwrap().as_mut().unwrap().record([1500; 960]);
+        let first = capture.reference(&render, &mic, false);
+        assert_eq!(first[0], 1500);
+    }
+
+    #[test]
+    fn microphone_room_onset_after_reply() {
+        let mut capture = Capture::new(false);
+        let mut rng = fastrand::Rng::with_seed(5);
+        let lag = 5 * BINS;
+        capture.room.path = Some(lag + BINS);
+        capture.room.remaining = 80;
+        capture.room.coupling = 0.25;
+        capture.room.clarity = 0.2;
+        capture.room.speech = 15;
+        // The long window still contains the end of a near-side reply
+        capture.mic[..WINDOW / 2].fill(2000.);
+        let end = capture.search.len() - lag;
+        for i in 0..BINS {
+            let sample = rng.i16(-8000..8000) as f32;
+            capture.search[end - BINS + i] = sample;
+            capture.mic[WINDOW - BINS + i] = sample * 0.5;
+        }
+        capture.align();
+        assert!(capture.target < 0.1, "resumed echo gain {}", capture.target);
+    }
+
+    #[test]
+    fn microphone_restart_with_delayed_echo() {
+        let (render, mut capture) = loopback();
+        let mut rng = fastrand::Rng::with_seed(11);
+        let signal: Vec<i16> = (0..220 * 480).map(|_| rng.i16(-8000..8000)).collect();
+        for i in 0..220 {
+            let mut playback = render.lock().unwrap();
+            let speaker = playback.as_mut().unwrap();
+            if i == 150 {
+                // Output restarts before all of the old audio reaches the mic
+                speaker.last -= Duration::from_millis(250);
+            }
+            speaker.record(array::from_fn(|j| signal[i * 480 + j / 2]));
+            drop(playback);
+            let delay = if i < 150 { 2619 } else { 48217 };
+            let mut mic: [i16; 480] = array::from_fn(|j| {
+                let Some(t) = (i * 480 + j).checked_sub(delay) else {
+                    return 0;
+                };
+                let wall = t.checked_sub(713).map_or(0, |k| signal[k]);
+                signal[t] / 2 + wall / 7
+            });
+            capture.reference(&render, &mic, false);
+            capture.suppress(&mut mic);
+            if (150..200).contains(&i) {
+                let peak = mic.into_iter().map(i16::unsigned_abs).max().unwrap();
+                assert!(peak < 800, "restart block {i}, peak {peak}");
+            }
+        }
+    }
+
+    #[test]
     fn microphone_echo_alignment() {
         let mut rng = fastrand::Rng::with_seed(47);
-        let render = Mutex::new(Some(Render::new()));
-        let mut capture = Capture::new(false);
+        let (render, mut capture) = loopback();
         let signal: Vec<i16> = (0..208 * 960).map(|_| rng.i16(-8000..8000)).collect();
         for i in 0..207 {
             let frame = |j| -> Stereo { signal[j * 960..(j + 1) * 960].try_into().unwrap() };
