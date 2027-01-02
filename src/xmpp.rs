@@ -1,7 +1,7 @@
 use crate::{
     config::Instance,
     jingle::{self, Offer, H264},
-    media::{ffi, Event, Events},
+    media::{ffi, Event, Events, MAX_GAIN_PERCENT},
     portal::{self, Screen},
     transport::{self, Packet, Sender},
     ui::{emit, Command, Join, Window},
@@ -710,7 +710,8 @@ impl<'a> Room<'a> {
         else {
             return;
         };
-        self.levels.insert(id.to_owned(), volume.min(200));
+        self.levels
+            .insert(id.to_owned(), volume.min(MAX_GAIN_PERCENT));
         if solo {
             self.solo.insert(id.to_owned());
         } else {
@@ -3602,7 +3603,7 @@ mod tests {
         room.levels.insert("gone".into(), 50);
         let (tx, mut out) = mpsc::unbounded_channel();
         room.reconnect(tx, 1);
-        room.mix("peer:bob", 42, true);
+        room.mix("peer:bob", 300, true);
         room.receive_video("peer:bob", 360, true);
         room.devices(false, true)?;
         assert!(out.try_recv().is_err());
@@ -3619,7 +3620,7 @@ mod tests {
         assert_eq!(room.screen_height, 720);
         assert!(room.share_rtt);
         assert!(!room.levels.contains_key("gone"));
-        assert_eq!(room.levels.get("bob"), Some(&42));
+        assert_eq!(room.levels.get("bob"), Some(&300));
         assert!(room.solo.contains("bob"));
         assert_eq!(room.video.get("bob"), Some(&(360, true)));
         Ok(())
@@ -5414,7 +5415,9 @@ mod tests {
         room.mix("peer:bob", 68, false);
         assert!(state.borrow().audio.is_none());
         room.mix("peer:alice", 250, true);
-        assert_eq!(room.levels["alice"], 200);
+        assert_eq!(room.levels["alice"], 250);
+        room.mix("peer:alice", 301, true);
+        assert_eq!(room.levels["alice"], 300);
         assert_eq!(
             state.borrow().audio,
             Some((true, vec!["alice-a0".to_owned()]))

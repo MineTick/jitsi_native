@@ -77,32 +77,19 @@ PanelDialog {
         RowLayout {
             visible: !root.pending && root.peer
             IconButton {
+                objectName: "resetVolume"
                 iconName: "speaker"
                 text: qsTr("Вернуть громкость 100%")
                 iconColor: root.person?.gain === 0 ? "#ff939d" : "#99bbf3"
                 onClicked: root.session.mix(root.memberKey, 100, root.person.solo)
             }
-            Slider {
+            SeekSlider {
                 id: volume
                 objectName: "volume"
-                to: 200
+                to: root.session.maxGain
                 stepSize: 1
                 value: root.person?.gain ?? 100
-                background: Rectangle {
-                    x: volume.leftPadding
-                    y: (volume.height - height) / 2
-                    width: volume.availableWidth
-                    height: 6
-                    radius: 3
-                    color: "#48484e"
-                    Rectangle {
-                        width: parent.width * volume.visualPosition
-                        height: parent.height
-                        radius: 3
-                        color: volume.value > 100 ? "#ffd478" : "#79adff"
-                        Behavior on color { Tween {} }
-                    }
-                }
+                progressColor: value > 100 ? "#ffd478" : "#79adff"
                 Accessible.name: qsTr("Громкость участника")
                 Layout.fillWidth: true
                 onMoved: root.session.mix(root.memberKey, value, root.person.solo)
@@ -110,6 +97,7 @@ PanelDialog {
             Label {
                 text: Math.round(volume.value) + "%"
                 color: volume.value > 100 ? "#ffd478" : "white"
+                Behavior on color { Tween {} }
                 horizontalAlignment: Text.AlignRight
                 Layout.minimumWidth: 48
             }

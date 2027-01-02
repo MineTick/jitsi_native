@@ -919,7 +919,7 @@ mod tests {
                 active |= event.kind == "tone";
             }
             assert!(active);
-            client.pin_mut().volume(speaker, 100);
+            client.pin_mut().volume(speaker, 300);
             client.pin_mut().capture(false, false)?;
             client.pin_mut().update_audio(ffi::AudioChange {
                 input: false,
@@ -929,12 +929,13 @@ mod tests {
             while b_rx.try_recv().is_ok() {}
             client.pin_mut().test_microphone()?;
             let mut resumed = Vec::new();
+            let mut resumed_peak = 0;
             tokio::time::timeout(Duration::from_secs(2), async {
-                let mut sound = false;
-                while resumed.len() < 6 || !sound {
+                // Only gain above 200% can exceed twice full scale
+                while resumed.len() < 6 || resumed_peak <= 2 * 32768 {
                     let event = b_rx.recv().await.unwrap();
                     match event.kind.as_str() {
-                        "played" => sound = true,
+                        "played" => resumed_peak = resumed_peak.max(event.id),
                         "rtp" if event.id == offer.tracks[0].ssrc => {
                             resumed.push(event.value.parse::<u32>()?)
                         }
@@ -944,7 +945,8 @@ mod tests {
                 }
                 Ok::<_, anyhow::Error>(())
             })
-            .await??;
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}, boosted peak {resumed_peak}"))??;
             assert!(resumed[0].wrapping_sub(*timestamps.last().unwrap()) > 4800);
             for pair in resumed[1..].windows(2) {
                 assert_eq!(pair[1].wrapping_sub(pair[0]), 960);

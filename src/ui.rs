@@ -1,3 +1,4 @@
+use crate::media::MAX_GAIN_PERCENT;
 use crate::updates::{self, Action, Update};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QString, QStringList};
@@ -332,7 +333,11 @@ impl ffi::Conference {
 
     fn mix(&self, key: &QString, volume: u32, solo: bool) {
         if let Some(tx) = &self.tx {
-            let _ = tx.send(Command::Mix(key.to_string(), volume.min(200), solo));
+            let _ = tx.send(Command::Mix(
+                key.to_string(),
+                volume.min(MAX_GAIN_PERCENT),
+                solo,
+            ));
         }
     }
 

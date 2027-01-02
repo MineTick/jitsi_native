@@ -50,6 +50,31 @@ Item {
             stub.update("end", "")
         }
 
+        function test_volumeBoost() {
+            const dialog = createTemporaryObject(panel, root)
+            const slider = findChild(dialog, "volume")
+            compare(slider.to, 300)
+            tryCompare(dialog, "opened", true)
+            const y = slider.height / 2
+            mousePress(slider, 1, y)
+            compare(stub.lastMix, ["peer:a", 0, false])
+            tryCompare(slider.handle, "scale", 1.5)
+            mouseMove(slider, slider.width - 1, y)
+            compare(stub.lastMix, ["peer:a", 300, false])
+            mouseRelease(slider, slider.width - 1, y)
+            tryCompare(slider.handle, "scale", 1)
+            findChild(dialog, "solo").click()
+            compare(stub.lastMix, ["peer:a", 300, true])
+            room.mix("peer:a", 301, true)
+            compare(dialog.person.gain, 300)
+            findChild(dialog, "resetVolume").click()
+            compare(slider.value, 100)
+            compare(stub.lastMix, ["peer:a", 100, true])
+            slider.forceActiveFocus()
+            keyClick(Qt.Key_Right)
+            compare(stub.lastMix, ["peer:a", 101, true])
+        }
+
         function test_mixAndAlias() {
             room.participant({key: "peer:b", name: "Анна", mic: true, camera: false})
             const dialog = createTemporaryObject(panel, root)

@@ -35,6 +35,7 @@ Item {
     property string xmppTransport
     property string meetingCode
     property string expectedMeeting
+    readonly property int maxGain: 300
     readonly property int soloCount: {
         let count = 0
         for (let i = 0; i < tiles.count; ++i)
@@ -114,7 +115,7 @@ Item {
         const i = find(key)
         if (i <= 0 || !tiles.get(i).member)
             return
-        gain = Math.max(0, Math.min(200, Math.round(gain)))
+        gain = Math.max(0, Math.min(maxGain, Math.round(gain)))
         tiles.set(i, {gain, solo})
         backend.mix(key, gain, solo)
     }
