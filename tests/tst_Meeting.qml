@@ -3,6 +3,7 @@ import QtQuick
 import QtTest
 import QtCore
 import "../qml"
+import "../qml/components" as UI
 
 Item {
     id: root
@@ -44,6 +45,7 @@ Item {
         id: meeting
         Meeting { width: 900; height: 600; session: room }
     }
+    Component { id: preview; TilesPreview {} }
 
     TestCase {
         name: "MeetingMotion"
@@ -443,6 +445,7 @@ Item {
             tryVerify(() => !!tile && tile.live)
             const button = findChild(tile, "popOut")
             verify(!!button)
+            tryCompare(button, "enabled", true)
             mouseClick(button)
             tryCompare(view, "pipKey", "guest/v1")
             const pip = findChild(view, "screenPipWindow")
@@ -692,6 +695,152 @@ Item {
             compare(view.unread, 0)
             view.chatOpen = false
             tryCompare(view, "chatProgress", 0)
+        }
+
+        function checkRows(view, rows) {
+            const grid = findChild(view, "tile-local").parent.GridView.view
+            const w = grid.width / rows[0]
+            const h = grid.height / rows.length
+            let index = 0
+            for (let r = 0; r < rows.length; ++r) {
+                const left = (grid.width - w * rows[r]) / 2
+                for (let c = 0; c < rows[r]; ++c) {
+                    const tile = findChild(view, "tile-" + room.tiles.get(index++).key)
+                    verify(!!tile)
+                    tryVerify(() => {
+                        const p = tile.mapToItem(grid, 0, 0)
+                        return tile.visible && Math.abs(p.x - left - c * w) <= 1 && Math.abs(p.y - r * h) <= 1
+                            && tile.width === Math.round(w) - grid.gap
+                            && tile.height === Math.round(h) - grid.gap
+                    }, 1000, tile.objectName)
+                }
+            }
+            compare(index, room.tiles.count)
+        }
+
+        function test_tileRows_data() {
+            return [
+                {tag: "three", rows: [3]},
+                {tag: "four", rows: [2, 2]},
+                {tag: "five", rows: [3, 2]},
+                {tag: "six", rows: [3, 3]},
+                {tag: "eight", rows: [4, 4]},
+                {tag: "nine", rows: [3, 3, 3]}
+            ]
+        }
+
+        function test_tileRows(data) {
+            const count = data.rows.reduce((a, b) => a + b, 0)
+            for (let i = 2; i < count; ++i)
+                room.participant({key: "peer:" + i, name: "Гость " + i})
+            const view = createTemporaryObject(meeting, root)
+            waitForRendering(view)
+            checkRows(view, data.rows)
+        }
+
+        function test_gridWithScreenAndChat() {
+            room.participant({key: "peer:a", name: "Анна"})
+            room.participant({key: "peer:b", name: "Боб"})
+            room.videoTile("peer:b/v1", "Боб", true)
+            const view = createTemporaryObject(meeting, root)
+            waitForRendering(view)
+            checkRows(view, [3, 2])
+            const screen = findChild(view, "tile-peer:b/v1")
+            mouseClick(screen, screen.width - 30, screen.height / 2)
+            compare(view.pinned, "peer:b/v1")
+            view.chatOpen = true
+            tryCompare(view, "chatProgress", 1)
+            mouseClick(screen)
+            compare(view.pinned, "")
+            checkRows(view, [2, 2, 1])
+            room.remove("peer:b/v1")
+            view.chatOpen = false
+            tryCompare(view, "chatProgress", 0)
+            checkRows(view, [2, 2])
+        }
+
+        function test_retargetTileMotion() {
+            const view = createTemporaryObject(meeting, root)
+            waitForRendering(view)
+            const guest = findChild(view, "tile-guest")
+            const grid = guest.parent.GridView.view
+            const start = guest.mapToItem(grid, 0, 0).x
+            compare(start, Math.round(grid.width / 2))
+            room.participant({key: "peer:a", name: "Максим"})
+            const added = findChild(view, "tile-peer:a")
+            if (!UI.Theme.reducedMotion) {
+                verify(!added.enabled)
+                tryVerify(() => guest.mapToItem(grid, 0, 0).x < start)
+                const mid = guest.mapToItem(grid, 0, 0).x
+                verify(mid > Math.round(grid.width / 3))
+                verify(added.mapToItem(grid, 0, 0).y > 0)
+                room.remove("peer:a")
+                compare(guest.mapToItem(grid, 0, 0).x, mid)
+            } else {
+                checkRows(view, [3])
+                room.remove("peer:a")
+            }
+            checkRows(view, [2])
+        }
+
+        function test_previewButtons() {
+            failOnWarning(/Binding loop detected/)
+            const win = createTemporaryObject(preview, root)
+            win.width = win.minimumWidth
+            win.height = win.minimumHeight
+            const page = win.contentItem
+            waitForRendering(page)
+            const local = findChild(page, "tile-local")
+            const grid = local.parent.GridView.view
+            const call = createTemporaryObject(meeting, root, {width: win.width, height: win.height})
+            waitForRendering(call)
+            const original = findChild(call, "tile-local").parent.GridView.view
+            compare(grid.width, original.width)
+            compare(grid.height, original.height)
+            const more = findChild(page, "addTile")
+            const less = findChild(page, "removeTile")
+            const title = findChild(page, "meetingTitle")
+            const timer = findChild(page, "meetingDuration")
+            verify(!!title)
+            verify(Math.abs(less.mapToItem(title, 0, less.height / 2).y - title.height / 2) <= 1)
+            verify(less.mapToItem(title, 0, 0).x >= title.implicitWidth)
+            verify(more.mapToItem(timer, more.width, 0).x <= 0)
+            compare(grid.count, 5)
+            compare(grid.columns, 3)
+            const last = findChild(page, "tile-peer:4")
+            tryCompare(last, "enabled", true)
+            less.click()
+            if (!UI.Theme.reducedMotion) {
+                tryVerify(() => last.parent && last.parent.opacity < 1)
+                verify(!last.enabled && last.parent.opacity > 0)
+                verify(last.mapToItem(grid, 0, 0).y > grid.height / 2)
+            }
+            tryVerify(() => !findChild(page, "tile-peer:4"))
+            for (let i = 0; i < 3; ++i)
+                less.click()
+            compare(grid.count, 1)
+            verify(!less.enabled)
+            for (let i = 0; i < 19; ++i)
+                more.click()
+            tryCompare(grid, "count", 20)
+            local.session.backend.share(true)
+            tryCompare(grid, "count", 21)
+            less.click()
+            tryCompare(grid, "count", 20)
+        }
+
+        function test_compactTile() {
+            const view = createTemporaryObject(meeting, root, {width: 760, height: 540, chatOpen: true})
+            for (let i = 2; i < 36; ++i)
+                room.participant({key: "peer:" + i, name: "Гость " + i})
+            const guest = findChild(view, "tile-guest")
+            const caption = findChild(guest, "tileCaption")
+            tryVerify(() => !caption.visible && guest.width > 0)
+            verify(guest.Accessible.name.includes("Ева"))
+            guest.click()
+            tryVerify(() => caption.visible && guest.width > 300)
+            guest.click()
+            tryCompare(caption, "visible", false)
         }
 
         function test_pinAndRemove() {
