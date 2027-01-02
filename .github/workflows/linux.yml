@@ -36,7 +36,7 @@ jobs:
         run: |
           mkdir -p /tmp/apt-archives/partial
           apt-get -o Dir::Cache::archives=/tmp/apt-archives install -y --no-install-recommends \
-            build-essential cargo lld cmake pkg-config python3 \
+            build-essential rustup lld cmake pkg-config python3 \
             qt6-base-dev qt6-declarative-dev qt6-qpa-plugins qt6-svg-plugins \
             qml6-module-qtcore qml6-module-qtqml-workerscript qml6-module-qtmultimedia \
             qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-dialogs \
@@ -53,6 +53,12 @@ jobs:
             ./usr/include/gstreamer-1.0/gst/webrtc \
             ./usr/lib/x86_64-linux-gnu/pkgconfig/gstreamer-webrtc-1.0.pc \
             ./usr/lib/x86_64-linux-gnu/libgstwebrtc-1.0.so
+      - name: Install stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc --version
+          cargo --version
       - uses: Swatinem/rust-cache@v2
       - name: Build and verify startup
         id: client
