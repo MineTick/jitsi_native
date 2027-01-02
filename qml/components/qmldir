@@ -25,6 +25,7 @@ RoomsDialog 1.0 RoomsDialog.qml
 ScreenMarks 1.0 ScreenMarks.qml
 ScreenPip 1.0 ScreenPip.qml
 ScreenQuality 1.0 ScreenQuality.qml
+SeekSlider 1.0 SeekSlider.qml
 SlidingDialog 1.0 SlidingDialog.qml
 SpeakerOutline 1.0 SpeakerOutline.qml
 StatusLabel 1.0 StatusLabel.qml

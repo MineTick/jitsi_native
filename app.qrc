@@ -36,6 +36,7 @@
   <file>qml/components/SlidingDialog.qml</file>
   <file>qml/components/ScreenPip.qml</file>
   <file>qml/components/ScreenQuality.qml</file>
+  <file>qml/components/SeekSlider.qml</file>
   <file>qml/icons/pip.svg</file>
   <file>qml/components/StatusLabel.qml</file>
   <file>qml/components/SpeakerOutline.qml</file>
