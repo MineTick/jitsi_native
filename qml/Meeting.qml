@@ -8,6 +8,7 @@ import "components"
 Item {
     id: root
     required property var session
+    property alias headerActions: headerSlot.sourceComponent
     property int unread
     property string pinned
     property string pipKey
@@ -150,13 +151,20 @@ Item {
                 Accessible.name: qsTr("Показать название комнаты")
             }
             Label {
+                objectName: "meetingTitle"
                 text: qsTr("Встреча")
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
                 font.pixelSize: 20
                 font.weight: Font.DemiBold
                 color: "white"
+                Layout.fillWidth: !headerSlot.visible
+            }
+            Loader {
+                id: headerSlot
+                visible: !!sourceComponent
                 Layout.fillWidth: true
+                Layout.minimumWidth: implicitWidth
             }
             Label {
                 id: duration
@@ -213,28 +221,51 @@ Item {
             GridView {
                 id: grid
                 readonly property int gap: 10
-                readonly property int columns: Math.max(1, Math.ceil(Math.sqrt(root.session.tiles.count)))
-                readonly property int rows: Math.max(1, Math.ceil(root.session.tiles.count / columns))
-                width: parent.width + gap - (sidebar.width + 16) * root.chatProgress
+                readonly property int tileCount: root.session.tiles.count
+                readonly property real sidebarSpace: sidebar.width + 16
+                property bool laidOut: false
+                Component.onCompleted: Qt.callLater(() => grid.laidOut = true)
+                readonly property int columns: {
+                    // Choose once for the destination while the sidebar slides
+                    const available = parent.width + gap - (root.chatOpen || root.peopleOpen ? sidebarSpace : 0)
+                    let best = 1
+                    let bestScore = 0
+                    for (let cols = 1; cols <= tileCount; ++cols) {
+                        const lines = Math.ceil(tileCount / cols)
+                        const w = available / cols - gap
+                        const h = height / lines - gap
+                        if (w <= 0 || h <= 0)
+                            continue
+                        // Favor full rows and shapes close to 4:3
+                        const aspect = (w / h) / (4 / 3)
+                        const occupancy = tileCount / (cols * lines)
+                        const score = w * h * occupancy / (aspect + 1 / aspect)
+                        if (score > bestScore) {
+                            best = cols
+                            bestScore = score
+                        }
+                    }
+                    return best
+                }
+                readonly property int rows: Math.max(1, Math.ceil(tileCount / columns))
+                width: parent.width + gap - sidebarSpace * root.chatProgress
                 height: parent.height + gap
                 interactive: false
                 clip: true
-                cellWidth: Math.floor(width / columns)
-                cellHeight: Math.floor(height / rows)
+                cellWidth: Math.max(1, Math.floor(width / columns))
+                cellHeight: Math.max(1, Math.floor(height / rows))
                 model: root.session.tiles
+                function slotFor(index: int): rect {
+                    const row = Math.floor(index / columns)
+                    const offset = row === rows - 1 ? (columns * rows - tileCount) / 2 : 0
+                    return Qt.rect((index % columns + offset) / columns, row / rows,
+                                   1 / columns, 1 / rows)
+                }
                 onCountChanged: {
                     if (root.pinned && root.session.find(root.pinned) < 0)
                         root.pinned = ""
                     if (root.pipKey && root.session.find(root.pipKey) < 0)
                         root.pipKey = ""
-                }
-                add: Transition {
-                    Theme.Smooth { property: "opacity"; from: 0; to: 1 }
-                    Tween { property: "scale"; from: 0.96; to: 1; duration: Theme.durationReveal }
-                }
-                remove: Transition {
-                    Tween { property: "opacity"; to: 0; duration: Theme.durationDismiss }
-                    Tween { property: "scale"; to: 0.96; duration: Theme.durationDismiss }
                 }
                 delegate: Item {
                     id: cell
@@ -243,30 +274,52 @@ Item {
                     readonly property bool expanded: root.pinned === model.key
                     readonly property bool shown: !root.pinned || expanded
                     readonly property bool fresh: model.networkTime > 0 && duration.now - model.networkTime < 15000
-                    // Keep the last slot while the removed tile fades
-                    property rect slot
-                    Binding on slot {
-                        when: cell.index >= 0
-                        restoreMode: Binding.RestoreNone
-                        value: cell.expanded ? Qt.rect(0, 0, 1, 1)
-                            : Qt.rect((cell.index % grid.columns) / grid.columns,
-                                      Math.floor(cell.index / grid.columns) / grid.rows,
-                                      1 / grid.columns, 1 / grid.rows)
-                    }
+                    readonly property rect destination: expanded ? Qt.rect(0, 0, 1, 1) : grid.slotFor(index)
+                    property rect slot: destination
                     width: grid.cellWidth
                     height: grid.cellHeight
-                    z: expanded ? 2 : slot.width > 1 / grid.columns ? 1 : 0
-                    Behavior on slot { Tween { duration: Theme.durationReveal } }
+                    // Keep the tile crossing rows above its neighbors
+                    z: expanded ? 3 : index < 0 || opacity < 1 ? -1
+                        : Math.abs(slot.y - destination.y) + Math.abs(slot.x - destination.x)
+                    transform: Translate { y: (1 - cell.opacity) * Math.min(36, cell.height / 4) }
+                    GridView.onAdd: enter.start()
+                    GridView.onRemove: {
+                        enter.stop()
+                        leave.start()
+                        // Drop the binding at the last visible position
+                        cell.slot = cell.slot
+                    }
+                    GridView.delayRemove: leave.running
+                    Theme.Smooth { id: enter; target: cell; property: "opacity"; from: 0; to: 1 }
+                    Theme.Smooth { id: leave; target: cell; property: "opacity"; to: 0; duration: Theme.durationDismiss }
+                    Behavior on slot {
+                        enabled: grid.laidOut && !leave.running
+                        PropertyAnimation {
+                            id: motion
+                            duration: Theme.durationReveal
+                            easing.type: Easing.BezierSpline
+                            easing.bezierCurve: Theme.smoothEasingCurve
+                        }
+                    }
+                    Rectangle {
+                        anchors.fill: tile
+                        anchors.margins: -grid.gap / 2
+                        radius: 14 + grid.gap / 2
+                        color: Theme.background
+                        visible: motion.running && tile.visible
+                        opacity: tile.opacity
+                    }
                     Tile {
+                        id: tile
                         objectName: "tile-" + cell.model.key
                         x: Math.round(cell.slot.x * grid.width) - cell.x
                         y: Math.round(cell.slot.y * grid.height) - cell.y
                         width: Math.round(cell.slot.width * grid.width) - grid.gap
                         height: Math.round(cell.slot.height * grid.height) - grid.gap
-                        enabled: cell.shown && cell.index >= 0
+                        enabled: cell.shown && cell.index >= 0 && cell.opacity === 1
                         opacity: cell.shown ? 1 : 0
                         visible: opacity > 0
-                        Behavior on opacity { Tween {} }
+                        Theme.SmoothToggle on opacity {}
                         frame: visible ? cell.model.frame ?? "" : ""
                         session: root.session
                         streamKey: cell.model.key

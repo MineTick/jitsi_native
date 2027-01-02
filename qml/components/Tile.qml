@@ -14,6 +14,9 @@ AbstractButton {
     required property bool member
     required property int level
     property bool expired: false
+    readonly property bool compact: width < 116 || height < 86
+    property real details: compact ? 0 : 1
+    Behavior on details { Theme.QuickFeedback {} }
     readonly property bool live: frame !== "" && !expired && video.status === Image.Ready
     property real muteProgress: muted ? 1 : 0
     property real voiceProgress: level > 0 ? 1 : 0
@@ -32,6 +35,8 @@ AbstractButton {
     Accessible.name: caption.text + (moderator ? qsTr(", модератор") : "") + (hand ? qsTr(", рука поднята") : "")
                      + (muted ? qsTr(", микрофон выключен") : level > 0 ? qsTr(", говорит") : "")
     Accessible.description: connection.visible ? connection.detail : ""
+    ToolTip.visible: compact && (hovered || visualFocus)
+    ToolTip.text: Accessible.name
 
     background: Rectangle {
         color: root.down ? "#383838" : Theme.backgroundTertiary
@@ -43,6 +48,7 @@ AbstractButton {
     }
 
     contentItem: Item {
+        clip: root.compact
         Rectangle {
             anchors.centerIn: avatar
             width: avatar.width * (1.09 + root.level * 0.0014)
@@ -57,6 +63,8 @@ AbstractButton {
             id: avatar
             name: root.name
             anchors.centerIn: parent
+            width: Math.min(108, Math.min(parent.width, parent.height) * (0.62 - 0.32 * root.details))
+            height: width
             opacity: root.screen ? 0 : 1 - video.opacity
             scale: 0.9 + opacity * 0.1
             visible: opacity > 0
@@ -98,6 +106,8 @@ AbstractButton {
             sourceComponent: SpeakerOutline { level: root.level; accent: avatar.accent }
         }
         Row {
+            opacity: root.details
+            visible: opacity > 0
             x: 10
             y: 10
             spacing: 6
@@ -127,7 +137,9 @@ AbstractButton {
             id: pointer
             objectName: "pointer"
             anchors { right: parent.right; rightMargin: 88; top: parent.top; topMargin: 8 }
-            visible: root.screen && root.live && !!root.session
+            opacity: root.details
+            enabled: !root.compact
+            visible: opacity > 0 && root.width >= 140 && root.screen && root.live && !!root.session
             checkable: true
             text: checked ? qsTr("Клик ставит метку, перетаскивание двигает указку") : qsTr("Общая указка для Jitsi Native")
             iconName: "pointer"
@@ -139,7 +151,9 @@ AbstractButton {
         IconButton {
             objectName: "popOut"
             anchors { right: parent.right; rightMargin: 48; top: parent.top; topMargin: 8 }
-            visible: root.screen && root.live
+            opacity: root.details
+            enabled: !root.compact
+            visible: opacity > 0 && root.screen && root.live
             text: root.poppedOut ? qsTr("Закрыть отдельное окно") : qsTr("Картинка в картинке")
             iconName: "pip"
             iconSize: Theme.iconSizeS
@@ -150,7 +164,9 @@ AbstractButton {
         }
         IconButton {
             anchors { right: parent.right; top: parent.top; margins: 8 }
-            visible: (root.member && !root.local) || root.screen || root.live
+            opacity: root.details
+            enabled: !root.compact
+            visible: opacity > 0 && ((root.member && !root.local) || root.screen || root.live)
             text: root.screen || root.local ? qsTr("Действия с видео") : qsTr("Действия с участником")
             iconName: "more"
             iconSize: 19
@@ -179,10 +195,13 @@ AbstractButton {
             id: connection
             objectName: "networkLevel"
             anchors { right: parent.right; bottom: parent.bottom; margins: 10 }
-            visible: root.member && !root.screen && root.width >= 116 && root.height >= 86
+            opacity: root.details
+            visible: root.member && !root.screen && opacity > 0
             local: root.local
         }
         Rectangle {
+            opacity: root.details
+            visible: opacity > 0
             anchors {
                 left: parent.left
                 bottom: parent.bottom
