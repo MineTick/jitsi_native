@@ -28,6 +28,7 @@ public:
              bool stereo, uint8_t red);
   void volume(uint32_t ssrc, uint32_t percent);
   bool chime(rust::Slice<const uint8_t> pcm, bool chat);
+  void remote_video(uint32_t ssrc, bool active);
   void stats();
   bool adapt(uint8_t viewer_limit, bool try_udp = false);
   void test_feedback();

@@ -1015,7 +1015,20 @@ void received(GstElement *rtc, GstPad *pad, Context *ctx) {
       playback(branch, ctx->events, id,
                *static_cast<Mix *>(g_object_get_data(G_OBJECT(parent), "mix")));
     gst_bin_add(GST_BIN(parent), branch);
-    g_autoptr(GstPad) sink = gst_element_get_static_pad(branch, "sink");
+    auto *entryPoint = branch;
+    if (video && id) {
+      // Isolate the shared transport from a stopped decoder
+      entryPoint = gst_element_factory_make("valve", nullptr);
+      if (!entryPoint || !gst_bin_add(GST_BIN(parent), entryPoint) ||
+          !gst_element_link(entryPoint, branch) ||
+          !gst_element_sync_state_with_parent(entryPoint))
+        throw std::runtime_error("Не удалось подключить видеопоток");
+      g_object_set_data(G_OBJECT(entryPoint), "video-ssrc",
+                        GUINT_TO_POINTER(id));
+      g_object_set_data_full(G_OBJECT(entryPoint), "video-branch",
+                             gst_object_ref(branch), gst_object_unref);
+    }
+    g_autoptr(GstPad) sink = gst_element_get_static_pad(entryPoint, "sink");
     if (!sink || gst_pad_link(pad, sink) != GST_PAD_LINK_OK ||
         !gst_element_sync_state_with_parent(branch))
       ctx->send("error", "GStreamer: не удалось подключить декодер");
@@ -1623,6 +1636,42 @@ bool Media::enable_h264(uint8_t level, uint8_t extra_vp8) {
     return true;
   }
   return false;
+}
+
+void Media::remote_video(uint32_t ssrc, bool active) {
+  if (!ssrc)
+    return;
+  g_autoptr(GstIterator) gates = gst_bin_iterate_all_by_element_factory_name(
+      GST_BIN(d->pipeline), "valve");
+  GValue item = G_VALUE_INIT;
+  for (;;) {
+    const auto result = gst_iterator_next(gates, &item);
+    if (result == GST_ITERATOR_RESYNC) {
+      gst_iterator_resync(gates);
+      continue;
+    }
+    if (result != GST_ITERATOR_OK)
+      break;
+    auto *gate = G_OBJECT(g_value_get_object(&item));
+    auto *branch = GST_ELEMENT(g_object_get_data(gate, "video-branch"));
+    if (branch &&
+        GPOINTER_TO_UINT(g_object_get_data(gate, "video-ssrc")) == ssrc) {
+      if (active) {
+        if (gst_element_sync_state_with_parent(branch))
+          g_object_set(gate, "drop", FALSE, nullptr);
+        else
+          (*d->events)->notify("error", 0, "Не удалось восстановить декодер");
+      } else {
+        g_object_set(gate, "drop", TRUE, nullptr);
+        gst_element_set_state(branch, GST_STATE_READY);
+      }
+    }
+    g_value_unset(&item);
+  }
+  if (!active) {
+    QMutexLocker lock(&framesLock);
+    frames.remove(ssrc);
+  }
 }
 
 bool Media::chime(rust::Slice<const uint8_t> data, bool chat) {

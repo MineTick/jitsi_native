@@ -1645,8 +1645,11 @@ impl<'a> Room<'a> {
             if self.users.remove(id).is_some() && self.stage == Stage::Room {
                 self.sound("left");
             }
-            for source in self.sources.values_mut() {
+            for (&ssrc, source) in &mut self.sources {
                 if source.as_deref().and_then(|k| k.split('/').next()) == Some(id) {
+                    if let Some(call) = &mut self.call {
+                        call.peer.pin_mut().remote_video(ssrc, false);
+                    }
                     *source = None;
                 }
             }
@@ -2223,7 +2226,10 @@ impl<'a> Room<'a> {
                         continue;
                     };
                     if action == "source-remove" {
-                        if let Some(key) = self.sources.get_mut(&ssrc).and_then(Option::take) {
+                        if let Some(call) = &mut self.call {
+                            call.peer.pin_mut().remote_video(ssrc, false);
+                        }
+                        if let Some(key) = self.sources.entry(ssrc).or_default().take() {
                             if key.contains('/')
                                 && !self.sources.values().flatten().any(|k| k == &key)
                             {
@@ -2232,7 +2238,15 @@ impl<'a> Room<'a> {
                             }
                         }
                         emit(self.window, "remove", format!("stream-{ssrc}"));
-                    } else if let Some(owner) = c
+                        continue;
+                    }
+                    if matches!(self.sources.get(&ssrc), Some(None)) {
+                        self.sources.remove(&ssrc);
+                        if let Some(call) = &mut self.call {
+                            call.peer.pin_mut().remote_video(ssrc, true);
+                        }
+                    }
+                    if let Some(owner) = c
                         .children()
                         .find(|c| c.has_tag_name("ssrc-info"))
                         .and_then(|n| n.attribute("owner"))
@@ -2820,6 +2834,9 @@ impl<'a> Room<'a> {
                 }
             }
             "video-rtp" => {
+                if matches!(self.sources.get(&event.id), Some(None)) {
+                    call.peer.pin_mut().remote_video(event.id, false);
+                }
                 if let Some(Some(key)) = self.sources.get(&event.id) {
                     if self.screens.contains(key) {
                         let wait = call

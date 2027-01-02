@@ -37,6 +37,7 @@ pub mod ffi {
             options: AudioOptions,
         ) -> Result<AudioChange>;
         fn volume(self: Pin<&mut Media>, ssrc: u32, percent: u32);
+        fn remote_video(self: Pin<&mut Media>, ssrc: u32, active: bool);
         fn stats(self: Pin<&mut Media>);
         fn adapt(self: Pin<&mut Media>, viewer_limit: u8, try_udp: bool) -> bool;
         #[allow(dead_code)]
