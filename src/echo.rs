@@ -12,6 +12,7 @@ const BACKLOG: usize = 20;
 const HISTORY: usize = (MAX_LAG + WINDOW) / BINS + BACKLOG;
 const OUTPUT_TIMEOUT: Duration = Duration::from_millis(200);
 const ROOM_HOLD: u8 = 120;
+const REPLY_GRACE: u8 = 6;
 type Stereo = [i16; 960];
 type Bands = [f32; BINS + 1];
 
@@ -73,6 +74,10 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
+fn energy(samples: &[i16]) -> f32 {
+    samples.iter().map(|&v| f32::from(v).powi(2)).sum()
+}
+
 #[derive(Default)]
 struct Match {
     lag: Option<usize>,
@@ -88,6 +93,8 @@ struct Room {
     early: Bands,
     tail: Bands,
     speech: u8,
+    input_energy: f32,
+    lost: u8,
 }
 
 impl Room {
@@ -100,6 +107,8 @@ impl Room {
             early: [0.; BINS + 1],
             tail: [0.; BINS + 1],
             speech: 0,
+            input_energy: 0.,
+            lost: 0,
         }
     }
 
@@ -420,6 +429,19 @@ impl Capture {
         self.mic.copy_within(BINS.., 0);
         self.mic[WINDOW - BINS..].copy_from_slice(&signature(input, &mut self.mean));
         self.align();
+        // Ease the reference only when WebRTC repeatedly cuts a local reply
+        if self.room.speech > 0 && self.candidate.is_none() {
+            self.room.input_energy = energy(input);
+            if self.room.lost > REPLY_GRACE {
+                let scale = 1. - 0.25 * f32::from(self.room.lost - REPLY_GRACE);
+                for v in &mut output {
+                    *v = (f32::from(*v) * scale) as i16;
+                }
+            }
+        } else {
+            self.room.input_energy = 0.;
+            self.room.lost = 0;
+        }
         if let Some(t) = &mut self.trace {
             if position < 0 {
                 t.missing += 1;
@@ -443,6 +465,14 @@ impl Capture {
     }
 
     pub fn suppress(&mut self, samples: &mut [i16]) {
+        if self.room.input_energy > 0. {
+            let output = energy(samples);
+            if output * 5. < self.room.input_energy {
+                self.room.lost = (self.room.lost + 1).min(REPLY_GRACE + 3);
+            } else if output * 3. > self.room.input_energy {
+                self.room.lost = self.room.lost.saturating_sub(1);
+            }
+        }
         if self.gain == 1. && self.target == 1. {
             return;
         }
