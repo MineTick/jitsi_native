@@ -9,6 +9,23 @@ description: Сборка Jitsi Native, проверка Rust, C++, QML и ди�
 
 Перед отправкой новых изменений повысь версию `jitsi-native` в `Cargo.toml` и `Cargo.lock`. Если пользователь не указал версию, увеличь patch на единицу. Сравни версию с целевой веткой на сервере. Если версия уже повышена для этого пуша, сохрани её и при повторной попытке. Проверь сборку и вывод `target/release/jitsi-native --version`.
 
+Перед каждым пушем запускай локально 10 полных прогонов звуковых тестов с установленными плагинами WebRTC. Любой сбой или пустой прогон блокирует пуш. После исправления повтори всю серию.
+
+```bash
+mkdir -p target
+pids=()
+for i in {1..10}; do
+    (./jitsi-dev check microphone_ >"target/microphone-$i.log" 2>&1 &&
+        grep -E '^test result: ok\. [1-9]' "target/microphone-$i.log") &
+    pids+=("$!")
+done
+failed=0
+for pid in "${pids[@]}"; do
+    wait "$pid" || failed=1
+done
+test "$failed" = 0
+```
+
 ## Проверки по задаче
 
 - Для Rust и C++ запусти `./jitsi-dev check capture`, заменив `capture` частью имени нужного теста. Проверь число выполненных тестов. Фильтр также выбирает тесты с `#[ignore]`.
