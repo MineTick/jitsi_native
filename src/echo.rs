@@ -146,7 +146,7 @@ impl Room {
             }
             self.coupling = ratio;
             self.clarity = strength;
-        } else {
+        } else if self.speech == 0 || direct {
             let bounded = ratio.clamp(0.25 * self.coupling, 2. * self.coupling);
             self.coupling += 0.06 * (bounded - self.coupling);
             self.clarity += 0.06 * (strength - self.clarity);
@@ -155,11 +155,20 @@ impl Room {
         self.remaining = ROOM_HOLD;
     }
 
-    fn residual(&mut self, mic: &[f32], history: &[f32], direct: bool, target: f32) -> f32 {
+    fn residual(
+        &mut self,
+        mic: &[f32],
+        history: &[f32],
+        lag: Option<usize>,
+        direct: bool,
+        target: f32,
+    ) -> f32 {
         let Some(path) = self.path.filter(|_| self.remaining > 0) else {
             return target;
         };
-        let end = history.len() - path;
+        // A phrase can reach the mic before its strongest reflection
+        let nearby = lag.filter(|lag| lag.abs_diff(path) < 2 * BINS);
+        let end = history.len() - nearby.unwrap_or(path);
         let mut dry = Self::spectrum(&history[end - 2 * BINS..end]);
         let wet = Self::spectrum(&mic[WINDOW - 2 * BINS..]);
         // Keep separate envelopes for the first reflections and the diffuse tail.
@@ -190,14 +199,16 @@ impl Room {
         }
         // Keep a reply through short gaps between voiced syllables.
         let novel = excess / total;
-        if novel > 0.45 || peak > total * 0.21 {
+        if nearby.is_some() && novel < 0.09 && total < 3. * rendered * self.coupling {
+            self.speech = 0;
+        } else if novel > 0.45 || peak > total * 0.21 {
             self.speech = 20;
         } else if novel < 0.02 && total < rendered * self.coupling {
             self.speech = self.speech.saturating_sub(3);
         }
         if (self.speech > 0 || total > rendered * self.coupling * 5.) && !direct {
             1.
-        } else if self.clarity < 0.65 {
+        } else if self.clarity < 0.65 || nearby.is_some() {
             target.min(((novel - 0.09) * 7.).clamp(0.03, 1.))
         } else {
             target
@@ -341,7 +352,7 @@ impl Capture {
         }
         self.target = self
             .room
-            .residual(&self.mic, &self.search, direct, self.target);
+            .residual(&self.mic, &self.search, best.lag, direct, self.target);
         self.candidate = best.lag;
     }
 
