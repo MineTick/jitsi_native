@@ -11,11 +11,13 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMutex>
+#include <QThreadPool>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstring>
 #include <deque>
+#include <future>
 #include <gst/app/gstappsink.h>
 #include <gst/app/gstappsrc.h>
 #include <gst/rtp/gstrtcpbuffer.h>
@@ -23,6 +25,9 @@
 #include <gst/video/video.h>
 #include <gst/webrtc/webrtc.h>
 #include <initializer_list>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -514,13 +519,14 @@ void listenForTone(GstElement *bin, EventsPtr events) {
 const std::string picture =
     " ! videoconvert n-threads=2 ! "
     "video/x-raw,format=BGRx ! appsink name=picture max-buffers=1 "
-    "drop=true sync=false async=false emit-signals=true";
+    "drop=true sync=false async=false enable-last-sample=false "
+    "emit-signals=true";
 const std::string vp8 =
     "rtpvp8depay request-keyframe=true wait-for-keyframe=true ! "
     "vp8dec threads=3 discard-corrupted-frames=true" +
     picture;
 const std::string avcPay =
-    " ! rtph264pay config-interval=-1 aggregate-mode=zero-latency";
+    "rtph264pay config-interval=-1 aggregate-mode=zero-latency";
 const std::string &avcDecoder() {
   static const auto decoder = [] {
     const std::string depay =
@@ -557,16 +563,20 @@ const std::string hevc =
     "video/x-h265,alignment=au ! h265parse ! "
     "avdec_h265 max-threads=3 output-corrupt=false "
     "discard-corrupted-frames=true";
-const std::string vp9Screen =
+const std::string vp9Encoder =
     "vp9enc name=screenencoder deadline=1 cpu-used=5 threads=3 row-mt=true "
     "tile-columns=1 lag-in-frames=0 keyframe-max-dist=120 min-quantizer=0 "
-    "max-quantizer=0 ! rtpvp9pay picture-id-mode=15-bit";
-const std::string hevcScreen =
+    "max-quantizer=0";
+const std::string vp9Pay = "rtpvp9pay picture-id-mode=15-bit";
+const std::string hevcEncoder =
     "videoconvert ! video/x-raw,format=NV12 ! nvh265enc name=screenencoder "
     "preset=p4 tune=lossless rc-mode=constqp qp-const-i=0 qp-const-p=0 "
-    "zerolatency=true gop-size=120 ! video/x-h265,profile=main,"
-    "stream-format=byte-stream,alignment=au ! rtph265pay config-interval=-1 "
-    "aggregate-mode=zero-latency";
+    "zerolatency=true gop-size=120 ! capsfilter caps=video/x-h265,profile=main,"
+    "stream-format=byte-stream,alignment=au";
+const std::string hevcPay =
+    "rtph265pay config-interval=-1 aggregate-mode=zero-latency";
+const std::string vp9Screen = vp9Encoder + " ! " + vp9Pay;
+const std::string hevcScreen = hevcEncoder + " ! " + hevcPay;
 
 bool checkDesktop(const std::string &encoder, const std::string &decoder,
                   const std::string &caps) try {
@@ -604,6 +614,14 @@ bool hasElements(std::initializer_list<const char *> names) {
       return false;
   }
   return true;
+}
+
+bool canReceiveH264() {
+  // A working OpenH264 fallback lets FFmpeg wait until the first video
+  static const bool available =
+      hasElements({"rtph264depay", "h264parse", "openh264dec"}) ||
+      !avcDecoder().empty();
+  return available;
 }
 
 #ifndef Q_OS_MACOS
@@ -1336,7 +1354,7 @@ struct Uplink {
   }
 };
 
-void monitorEncoder(GstElement *encoder, Uplink *up, GstElement *wire) {
+void paceScreen(GstElement *wire, Uplink *up) {
   if (wire) {
     auto pace = [](GstElement *, GstBuffer *packet, ScreenPacing *p) {
       if (!p->frameBytes)
@@ -1350,6 +1368,9 @@ void monitorEncoder(GstElement *encoder, Uplink *up, GstElement *wire) {
     };
     g_signal_connect(wire, "handoff", G_CALLBACK(+pace), &up->pacing);
   }
+}
+
+void monitorEncoder(GstElement *encoder, Uplink *up) {
   for (auto *name : {"sink", "src"}) {
     g_autoptr(GstPad) pad = gst_element_get_static_pad(encoder, name);
     gst_pad_add_probe(
@@ -1409,6 +1430,12 @@ const char *raw(bool video, bool stereo) {
 }
 } // namespace
 
+struct ScreenEncoder {
+  std::string path;
+  std::unique_ptr<GstContext, decltype(&gst_context_unref)> cuda{
+      nullptr, gst_context_unref};
+};
+
 struct MediaData {
   EventsPtr events;
   Mix mix;
@@ -1431,6 +1458,9 @@ struct MediaData {
   GstElement *rtc = gst_element_factory_make("webrtcbin", "rtc");
   GstElement *input[3]{};
   GstElement *devices[3]{};
+  GstElement *video = nullptr;
+  void startVideo(unsigned channel);
+  void stopVideo(unsigned channel);
   ScreenProfile screen = profile(0);
   guint h264 = 0;
   guint extraVp8 = 0;
@@ -1440,6 +1470,7 @@ struct MediaData {
   bool h265 = false;
   bool lossless = false;
   std::string avcEncoder;
+  std::future<ScreenEncoder> preparing;
   bool openCamera = false;
   void applyScreenRate(GstElement *encoder) {
     const int rate = screen.target(h264, percent);
@@ -1462,7 +1493,16 @@ struct MediaData {
   }
 };
 
-void init_gst() { gst_init(nullptr, nullptr); }
+void init_gst() {
+#ifdef __GLIBC__
+  // Keep frame-sized allocations out of worker arenas across capture restarts.
+  const auto *tunables = g_getenv("GLIBC_TUNABLES");
+  if (!g_getenv("MALLOC_MMAP_THRESHOLD_") &&
+      !(tunables && std::strstr(tunables, "glibc.malloc.mmap_threshold=")))
+    mallopt(M_MMAP_THRESHOLD, 128 * 1024);
+#endif
+  gst_init(nullptr, nullptr);
+}
 
 QImage video_frame(quint32 id, QSize requested) {
   QMutexLocker lock(&framesLock);
@@ -1550,13 +1590,13 @@ Media::~Media() = default;
 bool Media::enable_desktop(uint8_t pt, bool h265, bool send) try {
   if (pt < 96 || pt > 127)
     return false;
-  const auto &decoder = h265 ? hevc : vp9Decoder();
   if (send) {
-    if (!checkDesktop(h265 ? hevcScreen : vp9Screen, decoder,
+    if (!checkDesktop(h265 ? hevcScreen : vp9Screen, h265 ? hevc : vp9Decoder(),
                       profile(1080).caps()))
       return false;
   } else {
-    g_autoptr(GstElement) test = parse(decoder, true);
+    // The software path is required even when NVDEC handles even dimensions.
+    g_autoptr(GstElement) test = parse(h265 ? hevc : vp9, true);
   }
   d->desktopPt = pt;
   d->h265 = h265;
@@ -1567,8 +1607,7 @@ bool Media::enable_desktop(uint8_t pt, bool h265, bool send) try {
 }
 
 bool Media::receive_h264(uint8_t pt, uint8_t level) {
-  if (pt < 96 || pt > 127 || (level != 31 && level != 40) ||
-      avcDecoder().empty())
+  if (pt < 96 || pt > 127 || (level != 31 && level != 40) || !canReceiveH264())
     return false;
   d->extraH264 = pt;
   d->receiveLevel = level;
@@ -1578,11 +1617,33 @@ bool Media::receive_h264(uint8_t pt, uint8_t level) {
 bool Media::enable_h264(uint8_t level, uint8_t extra_vp8) {
   if (level != 31 && level != 40)
     return false;
-  if (avcDecoder().empty() || !hasElements({"rtph264pay"}))
+  if (!canReceiveH264() || !hasElements({"rtph264pay"}))
     return false;
   const bool openCamera = !hasElements({"x264enc"});
   if (openCamera && !hasElements({"openh264enc"}))
     return false;
+  d->openCamera = openCamera;
+  d->h264 = level;
+  d->extraVp8 = extra_vp8;
+  return true;
+}
+
+static ScreenEncoder screenH264(guint level, const std::string &cached) {
+  if (!cached.empty()) {
+    if (cached.find("nvh264enc") == std::string::npos)
+      return {cached};
+    // Acquire a private context instead of publishing it to the whole call
+    g_autoptr(GstElement) nv = gst_element_factory_make("nvh264enc", nullptr);
+    if (nv) {
+      auto *cuda =
+          gst_element_set_state(nv, GST_STATE_READY) == GST_STATE_CHANGE_FAILURE
+              ? nullptr
+              : gst_element_get_context(nv, "gst.cuda.context");
+      gst_element_set_state(nv, GST_STATE_NULL);
+      if (cuda)
+        return {cached, {cuda, gst_context_unref}};
+    }
+  }
   const auto largest = profile(level == 40 ? 1080 : 720);
   // Only select an encoder that returns a decoded frame after RTP
   for (auto *candidate :
@@ -1609,13 +1670,13 @@ bool Media::enable_h264(uint8_t level, uint8_t extra_vp8) {
             ? encoder
             : "videoconvert ! video/x-raw,format=NV12 ! " + encoder;
     const std::string profileCaps =
-        " ! video/x-h264,profile=constrained-baseline,"
+        " ! capsfilter caps=video/x-h264,profile=constrained-baseline,"
         "stream-format=byte-stream,alignment=au";
     const auto test =
         std::string("videotestsrc num-buffers=1 ! ") + largest.caps() +
         ",framerate=30/1 ! " + path + " bitrate=" +
         std::to_string(h264Bitrate(element, largest.target(true, 100))) +
-        profileCaps + avcPay + " mtu=1200 ! " + avcDecoder();
+        profileCaps + " ! " + avcPay + " mtu=1200 ! " + avcDecoder();
     g_autoptr(GError) error = nullptr;
     g_autoptr(GstElement) pipe = gst_parse_launch(test.c_str(), &error);
     if (!pipe || error)
@@ -1626,16 +1687,32 @@ bool Media::enable_h264(uint8_t level, uint8_t extra_vp8) {
         GST_STATE_CHANGE_FAILURE)
       frame =
           gst_app_sink_try_pull_sample(GST_APP_SINK(sink), 1500 * GST_MSECOND);
+    auto *cuda =
+        frame ? gst_element_get_context(pipe, "gst.cuda.context") : nullptr;
     gst_element_set_state(pipe, GST_STATE_NULL);
     if (!frame)
       continue;
-    d->avcEncoder = path + " name=screenencoder" + profileCaps;
-    d->openCamera = openCamera;
-    d->h264 = level;
-    d->extraVp8 = extra_vp8;
-    return true;
+    return {path + " name=screenencoder" + profileCaps,
+            {cuda, gst_context_unref}};
   }
-  return false;
+  throw std::runtime_error("Не удалось запустить кодировщик экрана H.264");
+}
+
+void Media::prepare_screen(bool selecting) {
+  if (!selecting) {
+    d->preparing = {};
+    return;
+  }
+  if (!d->video || !d->h264 || d->lossless || d->input[2] ||
+      d->preparing.valid())
+    return;
+  // Only test synthetic pixels while the user is choosing a source
+  std::packaged_task<ScreenEncoder()> probe(
+      [level = d->h264, cached = d->avcEncoder] {
+        return screenH264(level, cached);
+      });
+  d->preparing = probe.get_future();
+  QThreadPool::globalInstance()->start(std::move(probe));
 }
 
 void Media::remote_video(uint32_t ssrc, bool active) {
@@ -1690,6 +1767,109 @@ void Media::volume(uint32_t ssrc, uint32_t percent) {
   d->mix.audio->set_volume(ssrc, percent);
 }
 
+void MediaData::stopVideo(unsigned channel) {
+  if (!input[channel])
+    return;
+  auto *branch = GST_ELEMENT(GST_OBJECT_PARENT(input[channel]));
+  gst_element_set_state(branch, GST_STATE_NULL);
+  gst_clear_object(&input[channel]);
+  gst_bin_remove(GST_BIN(video), branch);
+}
+
+void MediaData::startVideo(unsigned channel) {
+  std::string src =
+      "appsrc name=input is-live=true do-timestamp=true format=time "
+      "leaky-type=downstream max-bytes=0 max-buffers=2";
+  if (channel == 1)
+    src += std::string(" caps=\"") + raw(true, stereo) + "\"";
+  src += " ! ";
+  const bool exact = channel == 2 && lossless;
+  ScreenEncoder setup;
+  if (exact) {
+    src += h265 ? hevcEncoder : vp9Encoder;
+  } else if (h264) {
+    if (channel == 2) {
+      setup =
+          preparing.valid() ? preparing.get() : screenH264(h264, avcEncoder);
+      avcEncoder = std::move(setup.path);
+      src += avcEncoder;
+    } else if (openCamera) {
+      src += "openh264enc name=cameraencoder bitrate=700000 gop-size=48 "
+             "rate-control=bitrate complexity=low multi-thread=2 ! "
+             "capsfilter caps=video/x-h264,profile=constrained-baseline";
+    } else {
+      src += "x264enc name=cameraencoder bitrate=700 key-int-max=48 "
+             "tune=zerolatency "
+             "speed-preset=veryfast threads=2 ! "
+             "capsfilter caps=video/x-h264,profile=constrained-baseline";
+    }
+  } else {
+    src += "vp8enc deadline=1 cpu-used=6 threads=3 ";
+    if (channel == 2) {
+      // The bridge can omit frames that change no decoder state
+      src += "name=screenencoder keyframe-max-dist=120 static-threshold=100 "
+             "end-usage=cbr min-quantizer=28 buffer-size=2000 "
+             "buffer-initial-size=2000 buffer-optimal-size=2000 "
+             "temporal-scalability-number-layers=2 "
+             "temporal-scalability-periodicity=2 "
+             "temporal-scalability-layer-flags=<no-upd-golden+no-upd-alt,"
+             "no-upd-last+no-upd-golden+no-upd-alt+no-upd-entropy> "
+             "temporal-scalability-layer-sync-flags=<false,true>";
+    } else {
+      src += "name=cameraencoder keyframe-max-dist=48 target-bitrate=700000";
+    }
+  }
+  auto *encoder = parse(src, true);
+  gst_bin_add(GST_BIN(video), encoder);
+  input[channel] = gst_bin_get_by_name(GST_BIN(encoder), "input");
+  if (channel == 2) {
+    g_autoptr(GstElement) screen =
+        gst_bin_get_by_name(GST_BIN(encoder), "screenencoder");
+    // Keep the CUDA context local to the removable encoder
+    if (setup.cuda)
+      gst_element_set_context(screen, setup.cuda.get());
+    if (!h264 && !lossless) {
+      layerPair(screen, "temporal-scalability-layer-id", 0, 1);
+      layerPair(screen, "temporal-scalability-rate-decimator", 2, 1);
+    }
+    gst_video_encoder_set_min_force_key_unit_interval(GST_VIDEO_ENCODER(screen),
+                                                      250 * GST_MSECOND);
+    // Let the next capture through for a new viewer or a receiver's PLI
+    g_autoptr(GstPad) output = gst_element_get_static_pad(screen, "src");
+    gst_pad_add_probe(
+        output, GST_PAD_PROBE_TYPE_EVENT_UPSTREAM,
+        [](GstPad *, GstPadProbeInfo *info, gpointer input) {
+          if (gst_video_event_is_force_key_unit(GST_PAD_PROBE_INFO_EVENT(info)))
+            g_object_set_data(G_OBJECT(input), "screen-refresh",
+                              GINT_TO_POINTER(1));
+          return GST_PAD_PROBE_OK;
+        },
+        gst_object_ref(input[2]), gst_object_unref);
+    applyScreenRate(screen);
+    codec = lossless ? (h265 ? QStringLiteral("HEVC / NVENC lossless")
+                             : QStringLiteral("VP9 lossless"))
+            : h264   ? QStringLiteral("H.264 / ") +
+                           GST_OBJECT_NAME(gst_element_get_factory(screen))
+                     : QStringLiteral("VP8");
+    if (h264 && g_getenv("JITSI_NATIVE_VIDEO"))
+      g_printerr("video: screen encoder %s\n",
+                 GST_OBJECT_NAME(gst_element_get_factory(screen)));
+    monitorEncoder(screen, &up);
+  } else if (tcpLimited) {
+    g_autoptr(GstElement) cam =
+        gst_bin_get_by_name(GST_BIN(encoder), "cameraencoder");
+    g_object_set(cam, h264 ? "bitrate" : "target-bitrate",
+                 h264 ? h264Bitrate(cam, 120000) : 120000, nullptr);
+  }
+  g_autoptr(GstElement) pay = gst_bin_get_by_name(
+      GST_BIN(video), channel == 2 ? "screenpay" : "camerapay");
+  if (!gst_element_link(encoder, pay) ||
+      !gst_element_sync_state_with_parent(encoder)) {
+    stopVideo(channel);
+    throw std::runtime_error("Не удалось подключить видеокодировщик");
+  }
+}
+
 void Media::track(bool video, uint8_t pt, uint32_t ssrc, uint32_t opus_bitrate,
                   bool stereo, uint8_t red) {
   if (!d->rtc)
@@ -1724,105 +1904,49 @@ void Media::track(bool video, uint8_t pt, uint32_t ssrc, uint32_t opus_bitrate,
        : video          ? "video,encoding-name=VP8,clock-rate=90000"
                         : "audio,encoding-name=OPUS,clock-rate=48000") +
       ",payload=(int)" + std::to_string(pt);
-  auto encode = [&](unsigned channel, uint32_t id) {
-    std::string src =
-        channel == 2 ? "appsrc name=desktop" : "appsrc name=input";
-    src += " is-live=true do-timestamp=true format=time leaky-type=downstream ";
-    src += video ? "max-bytes=0 max-buffers=2" : "max-time=120000000";
-    if (channel != 2)
-      src += std::string(" caps=\"") + raw(video, d->stereo) + "\"";
-    src += " ! ";
-    const bool exact = channel == 2 && d->lossless;
-    if (exact) {
-      src += d->h265 ? hevcScreen : vp9Screen;
-    } else if (video && d->h264) {
-      if (channel == 2) {
-        src += d->avcEncoder;
-      } else if (d->openCamera) {
-        src += "openh264enc name=cameraencoder bitrate=700000 gop-size=48 "
-               "rate-control=bitrate complexity=low multi-thread=2 ! "
-               "video/x-h264,profile=constrained-baseline";
-      } else {
-        src += "x264enc name=cameraencoder bitrate=700 key-int-max=48 "
-               "tune=zerolatency "
-               "speed-preset=veryfast threads=2 ! "
-               "video/x-h264,profile=constrained-baseline";
-      }
-      src += avcPay;
-    } else if (video) {
-      src += "vp8enc deadline=1 cpu-used=6 threads=3 ";
-      if (channel == 2) {
-        // The bridge can omit frames that change no decoder state
-        src += "name=screenencoder keyframe-max-dist=120 static-threshold=100 "
-               "end-usage=cbr min-quantizer=28 buffer-size=2000 "
-               "buffer-initial-size=2000 buffer-optimal-size=2000 "
-               "temporal-scalability-number-layers=2 "
-               "temporal-scalability-periodicity=2 "
-               "temporal-scalability-layer-flags=<no-upd-golden+no-upd-alt,"
-               "no-upd-last+no-upd-golden+no-upd-alt+no-upd-entropy> "
-               "temporal-scalability-layer-sync-flags=<false,true>";
-      } else {
-        src += "name=cameraencoder keyframe-max-dist=48 target-bitrate=700000";
-      }
-      src += " ! rtpvp8pay picture-id-mode=15-bit";
-    } else {
-      // Derive the Opus clock from samples, not capture callback jitter
-      src += "opusenc name=micencoder perfect-timestamp=true bitrate=" +
-             std::to_string(opus_bitrate) +
-             (red ? " max-payload-size=550" : "") +
-             " inband-fec=true packet-loss-percentage=5 ! rtpopuspay";
-    }
-    src += " pt=" + std::to_string(exact ? d->desktopPt : pt) +
-           " ssrc=" + std::to_string(id);
-    // Leave room for SRTP and tunnels before the video paths join
-    if (channel == 2 && !exact)
-      src += " mtu=1200 ! identity name=screenwire";
-    else if (video)
-      src += " mtu=1200 ! identity sleep-time=90 signal-handoffs=false";
-    return src;
-  };
-  std::string pipeline = encode(video, ssrc);
-  if (video)
-    pipeline += " ! rtpfunnel name=streams";
-  pipeline += " ! capsfilter caps=\"" + caps + "\"";
-  if (video)
-    pipeline += " " + encode(2, ~ssrc) + " ! streams.";
-  auto *encoder = parse(pipeline, true);
-  d->input[video] = gst_bin_get_by_name(GST_BIN(encoder), "input");
+  std::string pipeline;
   if (video) {
-    d->input[2] = gst_bin_get_by_name(GST_BIN(encoder), "desktop");
-    g_autoptr(GstElement) screen =
-        gst_bin_get_by_name(GST_BIN(encoder), "screenencoder");
-    if (!d->h264 && !d->lossless) {
-      layerPair(screen, "temporal-scalability-layer-id", 0, 1);
-      layerPair(screen, "temporal-scalability-rate-decimator", 2, 1);
-    }
-    gst_video_encoder_set_min_force_key_unit_interval(GST_VIDEO_ENCODER(screen),
-                                                      250 * GST_MSECOND);
-    // Let the next capture through for a new viewer or a receiver's PLI
-    g_autoptr(GstPad) output = gst_element_get_static_pad(screen, "src");
-    gst_pad_add_probe(
-        output, GST_PAD_PROBE_TYPE_EVENT_UPSTREAM,
-        [](GstPad *, GstPadProbeInfo *info, gpointer input) {
-          if (gst_video_event_is_force_key_unit(GST_PAD_PROBE_INFO_EVENT(info)))
-            g_object_set_data(G_OBJECT(input), "screen-refresh",
-                              GINT_TO_POINTER(1));
-          return GST_PAD_PROBE_OK;
-        },
-        d->input[2], nullptr);
-    d->applyScreenRate(screen);
+    // Keep RTP sequence numbers and picture IDs across capture stops
+    const auto cameraPay =
+        d->h264 ? avcPay : "rtpvp8pay picture-id-mode=15-bit";
+    const auto screenPay =
+        d->lossless ? (d->h265 ? hevcPay : vp9Pay) : cameraPay;
+    pipeline = cameraPay + " name=camerapay pt=" + std::to_string(pt) +
+               " ssrc=" + std::to_string(ssrc) +
+               " mtu=1200 ! identity sleep-time=90 signal-handoffs=false ! "
+               "rtpfunnel name=streams";
+    pipeline += " ! capsfilter name=out caps=\"" + caps + "\" " + screenPay +
+                " name=screenpay pt=" +
+                std::to_string(d->lossless ? d->desktopPt : pt) +
+                " ssrc=" + std::to_string(~ssrc) + " mtu=1200 ! " +
+                (d->lossless ? "identity sleep-time=90 signal-handoffs=false"
+                             : "identity name=screenwire") +
+                " ! streams.";
+  } else {
+    // Derive the Opus clock from samples, not capture callback jitter
+    pipeline =
+        std::string(
+            "appsrc name=input is-live=true do-timestamp=true "
+            "format=time leaky-type=downstream max-time=120000000 caps=\"") +
+        raw(false, d->stereo) +
+        "\" ! opusenc name=micencoder perfect-timestamp=true bitrate=" +
+        std::to_string(opus_bitrate) + (red ? " max-payload-size=550" : "") +
+        " inband-fec=true packet-loss-percentage=5 ! rtpopuspay pt=" +
+        std::to_string(pt) + " ssrc=" + std::to_string(ssrc) +
+        " ! capsfilter caps=\"" + caps + "\"";
+  }
+  auto *encoder = parse(pipeline, true, !video);
+  if (video) {
+    d->video = encoder;
     d->up.screen.ssrc = ~ssrc;
-    d->codec = d->lossless ? (d->h265 ? QStringLiteral("HEVC / NVENC lossless")
-                                      : QStringLiteral("VP9 lossless"))
-               : d->h264 ? QStringLiteral("H.264 / ") +
-                               GST_OBJECT_NAME(gst_element_get_factory(screen))
-                         : QStringLiteral("VP8");
-    if (d->h264 && g_getenv("JITSI_NATIVE_VIDEO"))
-      g_printerr("video: screen encoder %s\n",
-                 GST_OBJECT_NAME(gst_element_get_factory(screen)));
+    g_autoptr(GstElement) out = gst_bin_get_by_name(GST_BIN(encoder), "out");
+    g_autoptr(GstPad) pad = gst_element_get_static_pad(out, "src");
+    gst_element_add_pad(encoder, gst_ghost_pad_new("src", pad));
     g_autoptr(GstElement) wire =
         gst_bin_get_by_name(GST_BIN(encoder), "screenwire");
-    monitorEncoder(screen, &d->up, wire);
+    paceScreen(wire, &d->up);
+  } else {
+    d->input[0] = gst_bin_get_by_name(GST_BIN(encoder), "input");
   }
   gst_bin_add(GST_BIN(d->pipeline), encoder);
   g_autoptr(GstPad) sink = gst_element_request_pad_simple(d->rtc, "sink_%u");
@@ -1981,7 +2105,7 @@ rust::String Media::negotiate(rust::Str offer, bool loopback) {
     g_object_get(d->rtc, "ice-transport-policy", &policy, nullptr);
     watchJitter(rtp, policy == GST_WEBRTC_ICE_TRANSPORT_POLICY_RELAY);
   }
-  if (rtp && d->input[1]) {
+  if (rtp && d->video) {
     // At startup the audio-only bandwidth estimate can defer NACK past playout
     g_autoptr(GObject) session = nullptr;
     g_signal_emit_by_name(rtp, "get-internal-session", 0u, &session);
@@ -2231,7 +2355,7 @@ bool Media::adapt(uint8_t viewer_limit, bool try_udp) {
     quality(d->requestedHeight);
     (*d->events)->notify("tcp-pressure", limited, "");
   }
-  if (percent != d->percent && d->input[2]) {
+  if (percent != d->percent && d->video) {
     d->percent = percent;
     d->up.pacing.fps = percent <= 45   ? 15
                        : percent <= 65 ? 20
@@ -2239,9 +2363,11 @@ bool Media::adapt(uint8_t viewer_limit, bool try_udp) {
                                        : 30;
     if (g_getenv("JITSI_NATIVE_VIDEO"))
       g_printerr("video: screen budget percent %d\n", percent);
-    g_autoptr(GstElement) encoder =
-        gst_bin_get_by_name(GST_BIN(d->pipeline), "screenencoder");
-    d->applyScreenRate(encoder);
+    if (d->input[2]) {
+      g_autoptr(GstElement) encoder =
+          gst_bin_get_by_name(GST_BIN(d->video), "screenencoder");
+      d->applyScreenRate(encoder);
+    }
   }
   if (d->devices[2] && g_getenv("JITSI_NATIVE_VIDEO"))
     g_printerr("video: screen target kbps %d\n",
@@ -2653,7 +2779,7 @@ static void testReordering(Events &events, const char *codec,
 static void testVideoLoss(const std::string &avcEncoder) {
   Uplink up;
   const bool h264 = !avcEncoder.empty();
-  const auto encode = h264 ? avcEncoder + avcPay
+  const auto encode = h264 ? avcEncoder + " ! " + avcPay
                            : "vp8enc name=screenencoder deadline=1 "
                              "keyframe-max-dist=120 ! rtpvp8pay";
   g_autoptr(GstElement) pipe = parse(
@@ -2666,7 +2792,8 @@ static void testVideoLoss(const std::string &avcEncoder) {
   g_autoptr(GstElement) encoder =
       gst_bin_get_by_name(GST_BIN(pipe), "screenencoder");
   g_autoptr(GstElement) wire = gst_bin_get_by_name(GST_BIN(pipe), "wire");
-  monitorEncoder(encoder, &up, wire);
+  paceScreen(wire, &up);
+  monitorEncoder(encoder, &up);
   g_autoptr(GstPad) pad = gst_element_get_static_pad(wire, "src");
   struct Observation {
     gint64 first = 0, last = 0;
@@ -3110,6 +3237,9 @@ void Media::test_sources(bool network, uint32_t audio_ssrc,
              ",framerate=" + std::to_string(screen_fps) +
              "/1 ! clocksync name=window");
 
+  if (d->percent > d->viewers)
+    throw std::runtime_error("First screen frames exceed viewer budget");
+
   // PipeWire supplies no pixel aspect ratio when it fixates the caps
   g_autoptr(GstElement) window =
       gst_bin_get_by_name(GST_BIN(d->devices[2]), "window");
@@ -3346,6 +3476,27 @@ void Media::test_echo(bool stereo, bool burst) {
     throw std::runtime_error("Echo leaked at speech onset");
 }
 
+void Media::test_video_sources(bool enabled) {
+  source(1, enabled, "videotestsrc is-live=true");
+  source(2, enabled,
+         "videotestsrc is-live=true pattern=ball ! "
+         "video/x-raw,width=1920,height=1080,framerate=30/1 ! clocksync");
+}
+
+bool Media::test_video_idle() const {
+  g_autoptr(GstContext) cuda =
+      gst_element_get_context(d->pipeline, "gst.cuda.context");
+  if (cuda || d->preparing.valid())
+    return false;
+  for (auto *name : {"cameraencoder", "screenencoder"}) {
+    g_autoptr(GstElement) encoder =
+        gst_bin_get_by_name(GST_BIN(d->pipeline), name);
+    if (encoder)
+      return false;
+  }
+  return !d->input[1] && !d->input[2];
+}
+
 void Media::test_microphone() {
   // Deliver 10 ms chunks in bursts, as after a capture thread stall
   source(
@@ -3386,8 +3537,11 @@ void Media::source(unsigned channel, bool enabled, const std::string &device,
   bool video = channel != 0;
   auto key = channel == 2 ? G_MAXUINT : 0u;
   if (!enabled) {
+    if (!dev)
+      return;
     stop(dev);
     if (video) {
+      d->stopVideo(channel);
       QMutexLocker lock(&framesLock);
       previews.remove(key);
     }
@@ -3395,7 +3549,7 @@ void Media::source(unsigned channel, bool enabled, const std::string &device,
   }
   if (dev)
     return;
-  if (!d->input[channel])
+  if (video ? !d->video : !d->input[channel])
     throw std::runtime_error("Сервер не поддерживает этот поток");
   if (video) {
     std::string pipeline = device;
@@ -3413,7 +3567,9 @@ void Media::source(unsigned channel, bool enabled, const std::string &device,
       pipeline += raw(true, d->stereo);
     pipeline += " ! appsink name=capture sync=false enable-last-sample=false "
                 "emit-signals=true";
-    dev = parse(pipeline, false);
+    g_autoptr(GstElement) capture = parse(pipeline, false);
+    d->startVideo(channel);
+    dev = g_steal_pointer(&capture);
   } else {
     d->micSource = device;
     dev = d->mix.audio->microphone(device, d->stereo, d->noiseSuppression,
@@ -3469,7 +3625,6 @@ void Media::source(unsigned channel, bool enabled, const std::string &device,
         },
         new Motion{d->up.pacing, ctx->screen, input},
         [](gpointer p) { delete static_cast<Motion *>(p); });
-    // The encoder survives a stopped share and may still reference its frames
     {
       QMutexLocker guard(&d->up.lock);
       d->sampleTime = g_get_monotonic_time();
@@ -3485,6 +3640,8 @@ void Media::source(unsigned channel, bool enabled, const std::string &device,
     start(dev);
   } catch (...) {
     stop(dev);
+    if (video)
+      d->stopVideo(channel);
     throw;
   }
 }

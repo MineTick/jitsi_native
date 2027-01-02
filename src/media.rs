@@ -77,6 +77,7 @@ pub mod ffi {
         fn screen_paused(share: &ScreenShare) -> bool;
         fn pause_screen(share: &SharedPtr<ScreenShare>, paused: bool);
         fn refresh_screen(self: Pin<&mut Media>);
+        fn prepare_screen(self: Pin<&mut Media>, selecting: bool);
         #[allow(dead_code)]
         fn frame_height(id: u32, width: i32, height: i32) -> i32;
         #[allow(dead_code)]
@@ -91,6 +92,10 @@ pub mod ffi {
         fn test_microphone(self: Pin<&mut Media>) -> Result<()>;
         #[allow(dead_code)]
         fn test_speakers(self: Pin<&mut Media>) -> Result<()>;
+        #[allow(dead_code)]
+        fn test_video_sources(self: Pin<&mut Media>, enabled: bool) -> Result<()>;
+        #[allow(dead_code)]
+        fn test_video_idle(self: &Media) -> bool;
         #[allow(dead_code)]
         fn test_echo(self: Pin<&mut Media>, stereo: bool, burst: bool) -> Result<()>;
         #[allow(dead_code)]
@@ -346,6 +351,154 @@ mod tests {
     #[ignore = "requires H.264 plugins"]
     async fn h264_capture() -> Result<()> {
         negotiate(false, false, 40).await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires H.264, VP9 and local UDP sockets"]
+    async fn video_lifecycle() -> Result<()> {
+        cycle_video(true, false).await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires H.264, VP9 and local UDP sockets"]
+    async fn screen_picker() -> Result<()> {
+        cycle_video(true, true).await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local UDP sockets"]
+    async fn vp8_lifecycle() -> Result<()> {
+        cycle_video(false, false).await
+    }
+
+    fn sample(stage: &str) {
+        if let Ok(status) = std::fs::read_to_string("/proc/self/smaps_rollup") {
+            let sizes: Vec<_> = status
+                .lines()
+                .filter(|s| s.starts_with("Pss:") || s.starts_with("Pss_Anon:"))
+                .collect();
+            eprintln!("{stage} {sizes:?}");
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires H.264 plugins"]
+    async fn cancel_screen_picker() -> Result<()> {
+        ffi::init_gst();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut sender = ffi::new_media(Box::new(Events(tx)), Default::default());
+        assert!(sender.pin_mut().enable_h264(40, 0));
+        sender.pin_mut().track(true, 107, 2001, 96000, false, 0)?;
+        sample("before");
+        sender.pin_mut().prepare_screen(true);
+        assert!(!sender.test_video_idle());
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        sample("select");
+        sender.pin_mut().prepare_screen(false);
+        assert!(sender.test_video_idle());
+        sample("cancelled");
+        Ok(())
+    }
+
+    async fn cycle_video(h264: bool, picker: bool) -> Result<()> {
+        ffi::init_gst();
+        let (a, mut viewer_rx) = mpsc::unbounded_channel();
+        let (b, mut sender_rx) = mpsc::unbounded_channel();
+        let mut viewer = ffi::new_media(Box::new(Events(a)), Default::default());
+        let mut sender = ffi::new_media(Box::new(Events(b)), Default::default());
+        for (peer, id) in [(&mut viewer, 1000), (&mut sender, 2000)] {
+            if h264 {
+                assert!(peer.pin_mut().enable_h264(40, 0));
+                assert!(peer.pin_mut().enable_desktop(101, false, false));
+            }
+            peer.pin_mut().track(false, 111, id, 96000, false, 0)?;
+            peer.pin_mut().track(true, 107, id + 1, 96000, false, 0)?;
+        }
+        let offer = viewer.pin_mut().test_offer()?;
+        let answer = sender.pin_mut().negotiate(&offer, false)?;
+        viewer.pin_mut().answer(&answer)?;
+        sender.pin_mut().test_microphone()?;
+        for stage in [
+            "voice",
+            "select",
+            "video",
+            "stopped",
+            "reselect",
+            "resumed",
+            "voice-again",
+        ] {
+            let selecting = matches!(stage, "select" | "reselect");
+            if selecting && !picker {
+                continue;
+            }
+            let video = matches!(stage, "video" | "resumed");
+            let start = std::time::Instant::now();
+            if selecting {
+                sender.pin_mut().prepare_screen(true);
+            } else if stage != "voice" {
+                for id in [2001, !2001] {
+                    viewer.pin_mut().remote_video(id, video);
+                }
+                sender.pin_mut().test_video_sources(video)?;
+            }
+            let mut tones = 0;
+            let mut camera = 0;
+            let mut screen = 0;
+            tokio::time::timeout(Duration::from_secs(8), async {
+                while tones < 35 || (video && (camera < 5 || screen < 5)) {
+                    let (event, receiving) = tokio::select! {
+                        Some(e) = viewer_rx.recv() => (e, true),
+                        Some(e) = sender_rx.recv() => (e, false),
+                    };
+                    let (peer, other) = if receiving {
+                        (viewer.pin_mut(), sender.pin_mut())
+                    } else {
+                        (sender.pin_mut(), viewer.pin_mut())
+                    };
+                    match event.kind.as_str() {
+                        "ice" => other.candidate(event.id, &event.value),
+                        "latency" => peer.recalculate_latency(),
+                        "tone" if receiving && event.id > 1000 => tones += 1,
+                        "frame" if receiving && event.id == 2001 => camera += 1,
+                        "frame" if receiving && event.id == !2001 => {
+                            if video && screen == 0 {
+                                eprintln!("{stage} first screen {:?}", start.elapsed());
+                            }
+                            screen += 1;
+                        }
+                        "error" | "device" | "ice-failed" | "peer-failed" => {
+                            anyhow::bail!("{} {}", event.kind, event.value);
+                        }
+                        _ => {}
+                    }
+                }
+                Ok::<_, anyhow::Error>(())
+            })
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!("{stage}: {tones} tones, {camera} camera, {screen} screen")
+            })??;
+            sample(stage);
+            if selecting {
+                assert_eq!((camera, screen), (0, 0), "frames before selection");
+                eprintln!("{stage} selection {:?}", start.elapsed());
+            }
+            if !video {
+                for id in [2001, !2001, 0, u32::MAX] {
+                    assert_eq!(ffi::frame_height(id, 0, 0), 0, "{stage} stale frame {id}");
+                }
+            }
+            assert!(
+                viewer.test_video_idle(),
+                "{stage} viewer started an encoder"
+            );
+            assert_eq!(
+                sender.test_video_idle(),
+                !video && !selecting,
+                "{stage} sender resources"
+            );
+        }
+        Ok(())
     }
 
     #[tokio::test]

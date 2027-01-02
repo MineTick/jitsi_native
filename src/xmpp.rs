@@ -1052,6 +1052,12 @@ impl<'a> Room<'a> {
         emit(self.window, "sound", name);
     }
 
+    fn prepare_share(&mut self, selecting: bool) {
+        if let Some(call) = &mut self.call {
+            call.peer.pin_mut().prepare_screen(selecting);
+        }
+    }
+
     fn start_screen(&mut self) -> Result<()> {
         let Some(screen) = &self.screen else {
             return Ok(());
@@ -1089,6 +1095,7 @@ impl<'a> Room<'a> {
 
     fn stop_screen(&mut self) -> Result<()> {
         self.chooser = tokio::task::JoinSet::new();
+        self.prepare_share(false);
         self.screen_share = ffi::new_screen_share();
         if let Some(screen) = self.screen.take() {
             if let Some(call) = self.call.as_mut() {
@@ -3162,9 +3169,11 @@ async fn serve(
                 Some(Command::ShareRtt(enabled))=>room.share_rtt=enabled,
                 Some(Command::Mark(key,x,y,pin))=>room.mark(&key,x,y,pin),
                 Some(Command::PauseScreen(paused))=>room.pause_screen(paused),
+                Some(Command::PrepareShare(selecting))=>room.prepare_share(selecting),
                 Some(Command::Share(enable))=>{
                     if enable && room.screen.is_none() && room.chooser.is_empty() {
                         emit(window,"share","pending");
+                        room.prepare_share(true);
                         room.chooser.spawn(portal::open());
                     } else if !enable {
                         room.stop_screen()?;

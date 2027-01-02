@@ -24,6 +24,8 @@ Item {
         property int polls
         property var rttChanges
         function share_rtt(enabled) { rttChanges.push(enabled) }
+        property bool preparingShare
+        function prepare_share(active) { preparingShare = active }
         function share(enabled) { update("share", enabled ? "pending" : "off") }
         function pause_screen(paused) { update("share", paused ? "paused" : "on") }
         function stats() { ++polls }
@@ -364,6 +366,25 @@ Item {
             stub.update("share", "on")
             compare(hint.message, "")
             tryCompare(hint, "visible", false)
+        }
+
+        function test_confirmScreenShare() {
+            if (Qt.platform.pluginName !== "offscreen")
+                skip("Keep native dialogs off the desktop")
+            const view = createTemporaryObject(meeting, root)
+            const confirm = findChild(view, "confirmShare")
+            verify(!!confirm)
+            confirm.open()
+            tryCompare(stub, "preparingShare", true)
+            compare(room.sharing, "off")
+            confirm.reject()
+            tryCompare(stub, "preparingShare", false)
+            compare(room.sharing, "off")
+            confirm.open()
+            tryCompare(stub, "preparingShare", true)
+            confirm.accepted()
+            tryCompare(room, "sharing", "pending")
+            confirm.close()
         }
 
         function test_onlyPresenterCanPauseOrResume() {

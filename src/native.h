@@ -39,6 +39,7 @@ public:
   void capture(bool video, bool enabled);
   void quality(uint32_t height);
   void refresh_screen();
+  void prepare_screen(bool selecting);
   void update_audio(AudioChange change);
   void filters(bool echo, bool noise);
   void recalculate_latency();
@@ -46,6 +47,8 @@ public:
                     uint32_t screen_fps);
   void test_microphone();
   void test_speakers();
+  void test_video_sources(bool enabled);
+  bool test_video_idle() const;
   void test_echo(bool stereo, bool burst);
   void test_red(bool network);
   void screen(int32_t fd, uint32_t node, uint64_t serial,

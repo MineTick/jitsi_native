@@ -98,6 +98,8 @@ pub mod ffi {
         #[qinvokable]
         fn emoji_catalog(self: &Conference) -> QString;
         #[qinvokable]
+        fn prepare_share(self: &Conference, selecting: bool);
+        #[qinvokable]
         fn share(self: &Conference, enable: bool);
         #[qinvokable]
         fn pause_screen(self: &Conference, paused: bool);
@@ -132,6 +134,7 @@ pub enum Command {
     Devices(bool, bool),
     Audio(crate::media::ffi::AudioChange),
     InputLost,
+    PrepareShare(bool),
     Share(bool),
     PauseScreen(bool),
     Quality(u32),
@@ -547,6 +550,12 @@ impl ffi::Conference {
 
     fn emoji_catalog(&self) -> QString {
         QString::from(EMOJI_CATALOG)
+    }
+
+    fn prepare_share(&self, selecting: bool) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Command::PrepareShare(selecting));
+        }
     }
 
     fn share(&self, enable: bool) {

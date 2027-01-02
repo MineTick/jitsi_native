@@ -40,12 +40,17 @@ Item {
 
     Dialogs.MessageDialog {
         id: confirmShare
+        objectName: "confirmShare"
         title: qsTr("Показ экрана")
         text: qsTr("Показать всем участникам весь основной экран, включая уведомления?")
         buttons: Dialogs.MessageDialog.Yes | Dialogs.MessageDialog.No
+        onVisibleChanged: if (visible) root.session.backend.prepare_share(true)
+        onRejected: root.session.backend.prepare_share(false)
         onAccepted: {
             if (root.session.joined && !root.session.reconnecting && root.session.sharing === "off")
                 root.session.backend.share(true)
+            else
+                root.session.backend.prepare_share(false)
         }
     }
 
