@@ -34,6 +34,15 @@ Item {
             dialog = createTemporaryObject(fixture, root)
             backend = dialog.session.backend
         }
+        function test_closedDialogReleasesContent() {
+            verify(!findChild(dialog.contentItem, "updateIcon"))
+            dialog.open()
+            tryCompare(dialog, "opened", true)
+            verify(!!findChild(dialog.contentItem, "updateIcon"))
+            dialog.close()
+            tryCompare(dialog, "visible", false)
+            tryVerify(() => !findChild(dialog.contentItem, "updateIcon"))
+        }
         function test_manual() {
             dialog.open()
             tryCompare(dialog, "opened", true)

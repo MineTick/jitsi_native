@@ -135,7 +135,12 @@ SlidingDialog {
         }
     }
 
-    contentItem: ColumnLayout {
+    contentItem: Loader {
+        active: root.visible
+        sourceComponent: DialogBody {}
+    }
+
+    component DialogBody: ColumnLayout {
         spacing: 16
         Item {
             implicitHeight: 136
@@ -144,6 +149,7 @@ SlidingDialog {
             Image {
                 anchors.fill: parent
                 source: "../icons/update.svg"
+                cache: false
                 sourceSize: Qt.size(920, 272)
             }
             Item {
@@ -160,6 +166,7 @@ SlidingDialog {
                     width: 104
                     height: 104
                     source: "../icons/update-moon.svg"
+                    cache: false
                     sourceSize: Qt.size(208, 208)
                 }
                 Glyph {
