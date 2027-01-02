@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 const BINS: usize = 40;
 const WINDOW: usize = 20 * BINS;
-const MAX_LAG: usize = 180 * BINS;
+const MAX_DELAY_BLOCKS: usize = 180;
+const MAX_LAG: usize = MAX_DELAY_BLOCKS * BINS;
 const BACKLOG: usize = 20;
 const HISTORY: usize = (MAX_LAG + WINDOW) / BINS + BACKLOG;
 const OUTPUT_TIMEOUT: Duration = Duration::from_millis(200);
@@ -31,7 +32,7 @@ pub struct Render {
     keys: Vec<[f32; BINS]>,
     mean: f32,
     written: i64,
-    active_until: i64,
+    silent_blocks: usize,
     last: Instant,
 }
 
@@ -42,23 +43,26 @@ impl Render {
             keys: vec![[0.; BINS]; HISTORY],
             mean: 0.,
             written: 0,
-            active_until: 0,
+            silent_blocks: usize::MAX,
             last: Instant::now(),
         }
     }
 
     pub fn record(&mut self, block: Stereo) {
-        if self.last.elapsed() >= OUTPUT_TIMEOUT {
+        // Old echoes can still arrive after the live output timeout
+        if self.last.elapsed() >= Duration::from_millis(MAX_DELAY_BLOCKS as u64 * 10) {
             self.written = 0;
-            self.active_until = 0;
+            self.silent_blocks = usize::MAX;
             self.keys.fill([0.; BINS]);
             self.mean = 0.;
         }
         let i = self.written as usize % HISTORY;
         self.keys[i] = signature(&block, &mut self.mean);
-        if block.iter().any(|&v| v.unsigned_abs() > 16) {
-            self.active_until = self.written + HISTORY as i64 + i64::from(ROOM_HOLD);
-        }
+        self.silent_blocks = if block.iter().any(|&v| v.unsigned_abs() > 16) {
+            0
+        } else {
+            self.silent_blocks.saturating_add(1)
+        };
         self.pcm[i] = block;
         self.written += 1;
         self.last = Instant::now();
@@ -352,10 +356,9 @@ impl Capture {
         let expected = self.cursor - self.delay as i64;
         let before = self.delay;
         let data = playback.lock().unwrap();
-        let Some(render) = data
-            .as_ref()
-            .filter(|r| r.written < r.active_until && r.last.elapsed() < OUTPUT_TIMEOUT)
-        else {
+        let Some(render) = data.as_ref().filter(|r| {
+            r.silent_blocks < HISTORY + usize::from(ROOM_HOLD) && r.last.elapsed() < OUTPUT_TIMEOUT
+        }) else {
             if self.cursor >= 0 {
                 self.cursor = -1;
                 self.delay = 0;
@@ -393,6 +396,10 @@ impl Capture {
         let (left, right) = self.search.split_at_mut((HISTORY - start) * BINS);
         left.copy_from_slice(render.keys[start..].as_flattened());
         right.copy_from_slice(render.keys[..start].as_flattened());
+        // After silence the device may resume with a much shorter delay
+        if render.silent_blocks >= MAX_DELAY_BLOCKS + BACKLOG {
+            self.delay = 0;
+        }
         let position = self.cursor - self.delay as i64;
         if position >= 0 {
             output = render.pcm[position as usize % HISTORY];
