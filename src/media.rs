@@ -1,5 +1,10 @@
 use tokio::sync::mpsc;
 
+mod audio;
+use audio::{new_audio, CallAudio};
+
+pub const MAX_GAIN_PERCENT: u32 = 300;
+
 #[cxx::bridge]
 pub mod ffi {
     #[derive(Clone, Copy, Default)]
@@ -20,6 +25,7 @@ pub mod ffi {
     unsafe extern "C++" {
         include!("jitsi-native/src/native.h");
         type Media;
+        type GstElement;
         fn init_gst();
         fn audio_devices() -> String;
         fn audio_options() -> AudioOptions;
@@ -37,9 +43,8 @@ pub mod ffi {
         fn test_feedback(self: Pin<&mut Media>) -> Result<()>;
         #[allow(dead_code)]
         fn test_video_recovery(events: &mut Events) -> Result<()>;
-        #[allow(dead_code)]
-        fn test_echo_alignment() -> Result<()>;
         fn play_sound(wav: &[u8], chat: bool);
+        fn chime(self: Pin<&mut Media>, pcm: &[u8], chat: bool) -> Result<bool>;
         fn save_download(path: &str, data: &[u8]) -> bool;
         fn preview_image(data: &[u8]) -> String;
         fn update_audio(self: Pin<&mut Media>, change: AudioChange);
@@ -84,6 +89,8 @@ pub mod ffi {
         #[allow(dead_code)]
         fn test_microphone(self: Pin<&mut Media>) -> Result<()>;
         #[allow(dead_code)]
+        fn test_speakers(self: Pin<&mut Media>) -> Result<()>;
+        #[allow(dead_code)]
         fn test_echo(self: Pin<&mut Media>, stereo: bool, burst: bool) -> Result<()>;
         #[allow(dead_code)]
         fn test_red(self: Pin<&mut Media>, network: bool) -> Result<()>;
@@ -97,6 +104,22 @@ pub mod ffi {
         ) -> Result<()>;
     }
     extern "Rust" {
+        type CallAudio;
+        fn new_audio() -> Box<CallAudio>;
+        fn set_echo(self: &CallAudio, enabled: bool);
+        fn echo_enabled(self: &CallAudio) -> bool;
+        fn playback(self: &CallAudio, sink: &str) -> Result<*mut GstElement>;
+        fn attach(self: &CallAudio, ssrc: u32) -> Result<*mut GstElement>;
+        fn set_volume(self: &CallAudio, ssrc: u32, percent: u32);
+        fn microphone(
+            self: &CallAudio,
+            input: &str,
+            stereo: bool,
+            noise: bool,
+            trace: bool,
+        ) -> Result<*mut GstElement>;
+        fn play(self: &CallAudio, pcm: &[u8], chat: bool) -> Result<()>;
+        fn reset_chimes(self: &CallAudio);
         type Events;
         fn notify(self: &Events, kind: &str, id: u32, value: &str);
     }
@@ -109,6 +132,21 @@ pub struct Event {
 }
 
 pub struct Events(pub mpsc::UnboundedSender<Event>);
+
+fn notification(name: &str) -> Option<(&'static [u8], bool)> {
+    match name {
+        "joined" => Some((include_bytes!("../sounds/joined.wav"), false)),
+        "left" => Some((include_bytes!("../sounds/left.wav"), false)),
+        "message" => Some((include_bytes!("../sounds/incomingMessage.wav"), true)),
+        _ => None,
+    }
+}
+
+pub fn notification_pcm(name: &str) -> Option<(&'static [u8], bool)> {
+    let (wav, chat) = notification(name)?;
+    // The embedded PCM WAVs have a fixed 44-byte header checked by notification_pcm_format.
+    Some((wav.get(44..)?, chat))
+}
 
 pub fn sound_player(play: impl Fn(&'static [u8], bool) + Clone + Send + 'static) -> impl Fn(&str) {
     let channel = |chat| {
@@ -125,13 +163,11 @@ pub fn sound_player(play: impl Fn(&'static [u8], bool) + Clone + Send + 'static)
     let room = channel(false);
     let chat = channel(true);
     move |name| {
-        let result = match name {
-            "joined" => room.try_send(include_bytes!("../sounds/joined.wav")),
-            "left" => room.try_send(include_bytes!("../sounds/left.wav")),
-            "message" => chat.try_send(include_bytes!("../sounds/incomingMessage.wav")),
-            _ => return,
+        let Some((wav, message)) = notification(name) else {
+            return;
         };
-        if let Err(error) = result {
+        let queue = if message { &chat } else { &room };
+        if let Err(error) = queue.try_send(wav) {
             eprintln!("Не удалось поставить уведомление {name} в очередь: {error}");
         }
     }
@@ -153,6 +189,20 @@ mod tests {
     use crate::jingle::{Desktop, Offer, Track, H264};
     use anyhow::Result;
     use std::time::Duration;
+
+    #[test]
+    fn notification_pcm_format() {
+        // Only the three embedded clips are fed directly to the live mixer.
+        for name in ["joined", "left", "message"] {
+            let (wav, chat) = notification(name).unwrap();
+            assert_eq!(&wav[..4], b"RIFF");
+            assert_eq!(&wav[8..22], b"WAVEfmt \x10\0\0\0\x01\0");
+            assert_eq!(&wav[22..24], &[if chat { 2 } else { 1 }, 0]);
+            assert_eq!(&wav[24..28], &44100u32.to_le_bytes());
+            assert_eq!(&wav[34..40], b"\x10\0data");
+            assert_eq!(&wav[40..44], &((wav.len() - 44) as u32).to_le_bytes());
+        }
+    }
 
     #[test]
     fn notification_burst() {
@@ -248,12 +298,6 @@ mod tests {
             assert_ne!(event.kind, "voice");
         }
         Ok(())
-    }
-
-    #[test]
-    fn microphone_echo_alignment() -> Result<()> {
-        ffi::init_gst();
-        Ok(ffi::test_echo_alignment()?)
     }
 
     #[test]

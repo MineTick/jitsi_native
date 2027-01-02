@@ -1,4 +1,5 @@
 mod config;
+mod echo;
 mod jingle;
 mod media;
 #[cfg_attr(target_os = "macos", path = "macos.rs")]

@@ -78,18 +78,11 @@ QHash<quint32, QImage> frames;
 QHash<quint32, std::shared_ptr<GstSample>> previews;
 using EventsPtr = std::shared_ptr<rust::Box<Events>>;
 struct Mix {
-  struct Input {
-    GstElement *source;
-    GstPad *gain;
-  };
   QMutex lock;
-  QHash<guint, double> levels;
-  QHash<guint, Input> inputs;
   GstElement *output = nullptr;
-  std::shared_ptr<Echo> echo;
+  rust::Box<CallAudio> audio = new_audio();
 
   void prepare(EventsPtr events, bool test);
-  GstElement *attach(guint ssrc);
 };
 
 struct Context {
@@ -134,7 +127,6 @@ struct Context {
   bool stereo = false;
   bool lossless = false;
   std::shared_ptr<ScreenShare> screen = nullptr;
-  Echo *echo = nullptr;
 };
 
 void connect(GstElement *element, const char *signal, GCallback callback,
@@ -309,8 +301,6 @@ GstFlowReturn sample(GstAppSink *sink, Context *ctx) {
     }
     auto *copy =
         gst_buffer_copy(screen ? gst_sample_get_buffer(screen.get()) : buffer);
-    if (ctx->echo)
-      ctx->echo->suppress(copy);
     if (ctx->id == 4) {
       // The sound card consumes PCM continuously, independent of RTP offsets
       GST_BUFFER_OFFSET(copy) = GST_BUFFER_OFFSET_END(copy) =
@@ -430,65 +420,17 @@ void filterOpusGaps(GstElement *branch) {
 void Mix::prepare(EventsPtr events, bool test) {
   if (output)
     return;
-  output = parse(
-      "audiomixer name=mixer force-live=true start-time-selection=first "
-      "ignore-inactive-pads=true latency=80000000 "
-      "output-buffer-duration=10000000 "
-      "alignment-threshold=80000000 ! "
-      "audio/x-raw,format=F32LE,channels=2,rate=48000,layout=interleaved ! "
-      "audioconvert dithering=none ! audioresample quality=10 ! " +
-          std::string(test ? "audio/x-raw,format=F32LE ! fakesink name=monitor "
-                             "sync=true signal-handoffs=true"
-                           : audioSink),
-      false);
-  // The mixer keeps running when the microphone filter is replaced.
-  g_autoptr(GstElement) mixer = gst_bin_get_by_name(GST_BIN(output), "mixer");
-  g_autoptr(GstPad) pad = gst_element_get_static_pad(mixer, "src");
-  gst_pad_add_probe(
-      pad, GST_PAD_PROBE_TYPE_BUFFER,
-      [](GstPad *, GstPadProbeInfo *info, gpointer data) {
-        if (auto echo = std::atomic_load(&static_cast<Mix *>(data)->echo))
-          echo->record(GST_PAD_PROBE_INFO_BUFFER(info));
-        return GST_PAD_PROBE_OK;
-      },
-      this, nullptr);
+  output = audio->playback(test ? "audio/x-raw,format=F32LE ! fakesink "
+                                  "name=monitor sync=true signal-handoffs=true"
+                                : audioSink);
   watch(output, events, 4);
-}
-
-GstElement *Mix::attach(guint ssrc) {
-  if (ssrc && inputs.contains(ssrc))
-    return inputs.value(ssrc).source;
-  // Bound queued speech by PCM size (320 ms at 48 kHz, stereo S16), since
-  // buffers in a late burst share arrival times. This is not a prefill.
-  auto *src =
-      parse("appsrc is-live=true do-timestamp=true format=time caps=\"" + pcm +
-                "\" max-bytes=61440 leaky-type=downstream",
-            false);
-  g_autoptr(GstElement) mixer = gst_bin_get_by_name(GST_BIN(output), "mixer");
-  if (!gst_bin_add(GST_BIN(output), src)) {
-    gst_object_unref(src);
-    throw std::runtime_error("Не удалось добавить звук участника");
-  }
-  g_autoptr(GstPad) pad = gst_element_get_static_pad(src, "src");
-  g_autoptr(GstPad) gain = gst_element_request_pad_simple(mixer, "sink_%u");
-  if (!gain || gst_pad_link(pad, gain) != GST_PAD_LINK_OK ||
-      !gst_element_sync_state_with_parent(src)) {
-    if (gain)
-      gst_element_release_request_pad(mixer, gain);
-    gst_element_set_state(src, GST_STATE_NULL);
-    gst_bin_remove(GST_BIN(output), src);
-    throw std::runtime_error("Не удалось подключить звук участника");
-  }
-  g_object_set(gain, "volume", levels.value(ssrc, 1.0), nullptr);
-  inputs.insert(ssrc, {src, gain});
-  return src;
 }
 
 void playback(GstElement *branch, EventsPtr events, guint ssrc, Mix &mix,
               bool test = false) {
   QMutexLocker guard(&mix.lock);
   mix.prepare(events, test);
-  auto *src = mix.attach(ssrc);
+  g_autoptr(GstElement) src = mix.audio->attach(ssrc);
   auto *output = mix.output;
   if (test) {
     // Hold decoded speech, then deliver the queued frames in a burst
@@ -1465,6 +1407,7 @@ struct MediaData {
   QString codec;
   bool stereo = false;
   bool noiseSuppression = false;
+  bool traceEcho = false;
   std::string micSource;
   guint opusRate = 0;
   bool tcpLimited = false;
@@ -1682,12 +1625,20 @@ bool Media::enable_h264(uint8_t level, uint8_t extra_vp8) {
   return false;
 }
 
+bool Media::chime(rust::Slice<const uint8_t> data, bool chat) {
+  if (!d->mix.audio->echo_enabled())
+    return false;
+  if (soundEnabled(chat)) {
+    QMutexLocker guard(&d->mix.lock);
+    d->mix.prepare(d->events, false);
+    d->mix.audio->play(data, chat);
+  }
+  return true;
+}
+
 void Media::volume(uint32_t ssrc, uint32_t percent) {
   QMutexLocker guard(&d->mix.lock);
-  const double level = std::min(percent, 200u) / 100.0;
-  d->mix.levels[ssrc] = level;
-  if (auto gain = d->mix.inputs.value(ssrc).gain)
-    g_object_set(gain, "volume", level, nullptr);
+  d->mix.audio->set_volume(ssrc, percent);
 }
 
 void Media::track(bool video, uint8_t pt, uint32_t ssrc, uint32_t opus_bitrate,
@@ -2087,13 +2038,13 @@ void Media::filters(bool echo, bool noise) {
                  "и audiobuffersplit.");
     echo = false;
   }
-  if (bool(d->mix.echo) == echo && d->noiseSuppression == noise)
+  const bool changed = d->mix.audio->echo_enabled() != echo;
+  if (!changed && d->noiseSuppression == noise)
     return;
-  // Stop callbacks that borrow Echo before releasing the old reference.
   const bool active = d->devices[0] != nullptr;
   stop(d->devices[0]);
-  if (bool(d->mix.echo) != echo)
-    std::atomic_store(&d->mix.echo, echo ? std::make_shared<Echo>() : nullptr);
+  if (changed)
+    d->mix.audio->set_echo(echo);
   d->noiseSuppression = noise;
   if (active)
     source(0, true, d->micSource);
@@ -2105,8 +2056,9 @@ void Media::update_audio(AudioChange change) {
   if (change.output) {
     QMutexLocker guard(&d->mix.lock);
     auto *output = d->mix.output;
-    if (!output || d->mix.inputs.isEmpty())
+    if (!output)
       return;
+    d->mix.audio->reset_chimes();
 #ifdef Q_OS_MACOS
     switch_audio(output, false);
 #else
@@ -3146,51 +3098,7 @@ void Media::test_sources(bool network, uint32_t audio_ssrc,
 #endif
 }
 
-void test_echo_alignment() {
-  auto echo = std::make_unique<Echo>();
-  g_autoptr(GRand) random = g_rand_new_with_seed(47);
-  constexpr int frame = 960;
-  constexpr auto bytes = frame * sizeof(gint16);
-  std::vector<gint16> speaker(208 * frame);
-  for (auto &sample : speaker)
-    sample = g_rand_int_range(random, -8000, 8000);
-  for (int i = 0; i < 207; ++i) {
-    const auto *now = speaker.data() + i * frame;
-    float mixed[frame];
-    for (int j = 0; j < frame; ++j)
-      mixed[j] = now[j] / 32768.f;
-    g_autoptr(GstBuffer) output = gst_buffer_new_memdup(mixed, sizeof mixed);
-    echo->record(output);
-    if (i < 102)
-      continue;
-    // A one-frame clock correction must preserve WebRTC's fine alignment
-    const int lag = i < 150 ? 101 : i < 200 ? 100 : 5;
-    // Future samples cannot match the speaker history
-    const auto *mic = i < 205 ? now - lag * frame - frame / 2 : now + frame;
-    g_autoptr(GstBuffer) residual = gst_buffer_new_memdup(mic, bytes);
-    GstPadProbeInfo info{};
-    GST_PAD_PROBE_INFO_DATA(&info) = gst_buffer_ref(residual);
-    const auto result = echo->reference(&info);
-    g_autoptr(GstBuffer) ref = GST_PAD_PROBE_INFO_BUFFER(&info);
-    if (result != GST_PAD_PROBE_OK ||
-        ((i == 149 || i == 199) &&
-         gst_buffer_memcmp(ref, 0, now - (lag - 4) * frame, bytes)))
-      throw std::runtime_error("Echo reference drift at block " +
-                               std::to_string(i));
-    echo->suppress(residual);
-    if (i >= 200 && i < 205) {
-      gint16 block[frame];
-      if (gst_buffer_extract(residual, 0, block, bytes) != bytes ||
-          std::any_of(std::begin(block), std::end(block),
-                      [](int v) { return std::abs(v) > 800; }))
-        throw std::runtime_error("Echo leaked on delay change at block " +
-                                 std::to_string(i));
-    }
-    if (i == 206 &&
-        gst_buffer_memcmp(residual, bytes / 2, mic + frame / 2, bytes / 2))
-      throw std::runtime_error("Local speech suppressed after delay change");
-  }
-}
+void Media::test_speakers() { d->mix.prepare(d->events, true); }
 
 void Media::test_echo(bool stereo, bool burst) {
   g_autoptr(GstPlugin) plugin =
@@ -3227,9 +3135,9 @@ void Media::test_echo(bool stereo, bool burst) {
   }
   // Capture drivers can deliver several microphone frames at once
   filters(true, false);
-  if (!d->mix.echo)
+  if (!d->mix.audio->echo_enabled())
     throw std::runtime_error("Echo cancellation unavailable");
-  d->mix.echo->trace = true;
+  d->traceEcho = true;
   std::string capture =
       "appsrc name=mic is-live=true do-timestamp=true format=time "
       "caps=audio/x-raw,format=F32LE,rate=48000,channels=2,layout=interleaved";
@@ -3237,60 +3145,16 @@ void Media::test_echo(bool stereo, bool burst) {
     capture += " ! audiobuffersplit output-buffer-duration=6/100";
   source(0, true, capture);
   auto *mic = gst_bin_get_by_name(GST_BIN(d->devices[0]), "mic");
-  struct Room {
-    GstElement *mic;
-    bool stereo, burst;
-    unsigned lag(unsigned frame) const {
-      // Some devices change their latency while the speakers are idle
-      return (frame < 300 || (burst && frame >= 840)) == stereo ? 48217 : 2619;
-    }
-    float delay[50000]{};
-    std::atomic<double> power[1160]{};
-    unsigned count = 0;
-    ~Room() { gst_object_unref(mic); }
-  };
-  auto echo = [](GstElement *, GstBuffer *buf, GstPad *, Room *ctx) {
-    float block[960];
-    if (gst_buffer_extract(buf, 0, block, sizeof block) != sizeof block)
-      return;
-    const unsigned lag = ctx->lag(ctx->count);
-    double energy = 0;
-    double level = 0;
-    if (ctx->count >= 600 && ctx->count < 680)
-      level = 0.25;
-    if (ctx->count >= 850 && ctx->count < 880)
-      level = 0.065;
-    if (ctx->count >= 1110)
-      level = 0.125;
-    for (unsigned i = 0; i < 480; ++i) {
-      float local = level * std::sin(i * 2 * G_PI / 60);
-      const auto pos = ctx->count * 480 + i;
-      ctx->delay[pos % 50000] = 0.25f * (block[2 * i] + block[2 * i + 1]);
-      const auto heard = pos + 50000 - lag;
-      const float echo =
-          ctx->delay[heard % 50000] + 0.3f * ctx->delay[(heard - 713) % 50000];
-      energy += echo * echo;
-      block[2 * i] = block[2 * i + 1] = local + echo;
-    }
-    if (ctx->count < std::size(ctx->power))
-      ctx->power[ctx->count] = energy / 480;
-    ++ctx->count;
-    auto *copy = gst_buffer_new_memdup(block, sizeof block);
-    GST_BUFFER_DURATION(copy) = GST_BUFFER_DURATION(buf);
-    gst_app_src_push_buffer(GST_APP_SRC(ctx->mic), copy);
-  };
-  auto *room = new Room{mic, stereo, burst};
+  auto *room = new EchoRoom{mic, stereo, burst};
   g_signal_connect_data(
-      monitor, "handoff", G_CALLBACK(+echo), room,
-      [](gpointer p, GClosure *) { delete static_cast<Room *>(p); },
+      monitor, "handoff", G_CALLBACK(EchoRoom::reflect), room,
+      [](gpointer p, GClosure *) { delete static_cast<EchoRoom *>(p); },
       GConnectFlags(0));
   if (stereo)
     join(123);
   volume(456, 50);
   join(456);
-  auto *second = d->mix.inputs.value(456).source;
-  if (d->mix.attach(456) != second || d->mix.inputs.size() != 2)
-    throw std::runtime_error("Duplicate playback input");
+  g_autoptr(GstElement) second = d->mix.audio->attach(456);
   gint64 energy = 0;
   double dryEnergy = 0, onsetDry = 0, onsetWet = 0;
   double tone = 0;
@@ -3484,75 +3348,31 @@ void Media::source(unsigned channel, bool enabled, const std::string &device,
     return;
   if (!d->input[channel])
     throw std::runtime_error("Сервер не поддерживает этот поток");
-  if (!video)
-    d->micSource = device;
-  std::string pipeline = device;
-  if (channel == 2) {
-    // Otherwise PipeWire picks the scaler's minimum pixel ratio of 1/INT_MAX
-    pipeline += " ! video/x-raw,pixel-aspect-ratio=1/1 ! "
-                "videoconvertscale name=screenconvert n-threads=3 ! ";
-  } else if (video) {
-    pipeline += " ! videoconvert ! videoscale ! videorate ! ";
-  } else {
-    // Leave about 2 dB of headroom for peaks introduced by Opus
-    pipeline += " ! audioconvert ! audioresample quality=10 ! "
-                "audio/x-raw,format=F32LE,channels=" +
-                std::to_string(d->stereo ? 2 : 1) +
-                ",rate=48000 ! "
-                "volume volume=0.8 ! audioconvert ! ";
-  }
-  if (channel == 2)
-    pipeline += std::string("capsfilter name=screenformat caps=\"") +
-                d->screen.caps(true) + "\"";
-  else
-    pipeline += raw(video, d->stereo);
-  const auto probe = std::string("echo-") + GST_OBJECT_NAME(d->pipeline);
-  if (!video && (d->mix.echo || d->noiseSuppression)) {
-    if (d->mix.echo)
-      pipeline += " ! audiobuffersplit output-buffer-duration=1/100 "
-                  "strict-buffer-size=true "
-                  "! tee name=blocks blocks. ! webrtcechoprobe name=" +
-                  probe +
-                  " ! fakesink sync=false async=false blocks. ! webrtcdsp "
-                  "echo-cancel=true probe=" +
-                  probe;
+  if (video) {
+    std::string pipeline = device;
+    if (channel == 2) {
+      // Otherwise PipeWire picks the scaler's minimum pixel ratio of 1/INT_MAX
+      pipeline += " ! video/x-raw,pixel-aspect-ratio=1/1 ! "
+                  "videoconvertscale name=screenconvert n-threads=3 ! ";
+    } else {
+      pipeline += " ! videoconvert ! videoscale ! videorate ! ";
+    }
+    if (channel == 2)
+      pipeline += std::string("capsfilter name=screenformat caps=\"") +
+                  d->screen.caps(true) + "\"";
     else
-      pipeline += " ! webrtcdsp echo-cancel=false";
-    pipeline += " gain-control=false";
-    pipeline += d->noiseSuppression
-                    ? " noise-suppression=true noise-suppression-level=moderate"
-                    : " noise-suppression=false";
-  }
-  pipeline += " ! appsink name=capture sync=false emit-signals=true";
-  dev = parse(pipeline, false);
-  if (!video && d->mix.echo) {
-    // Both branches run synchronously on the microphone clock
-    g_autoptr(GstElement) ref =
-        gst_bin_get_by_name(GST_BIN(dev), probe.c_str());
-    g_autoptr(GstPad) pad = gst_element_get_static_pad(ref, "sink");
-    gst_pad_add_probe(
-        pad,
-        GstPadProbeType(GST_PAD_PROBE_TYPE_BUFFER |
-                        GST_PAD_PROBE_TYPE_QUERY_UPSTREAM),
-        [](GstPad *, GstPadProbeInfo *info, gpointer data) {
-          if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) {
-            return static_cast<Echo *>(data)->reference(info);
-          } else if (GST_QUERY_TYPE(GST_PAD_PROBE_INFO_QUERY(info)) ==
-                     GST_QUERY_LATENCY) {
-            // The in-memory reference is already aligned to capture time
-            gst_query_set_latency(GST_PAD_PROBE_INFO_QUERY(info), FALSE, 0,
-                                  GST_CLOCK_TIME_NONE);
-            return GST_PAD_PROBE_HANDLED;
-          }
-          return GST_PAD_PROBE_OK;
-        },
-        d->mix.echo.get(), nullptr);
+      pipeline += raw(true, d->stereo);
+    pipeline += " ! appsink name=capture sync=false enable-last-sample=false "
+                "emit-signals=true";
+    dev = parse(pipeline, false);
+  } else {
+    d->micSource = device;
+    dev = d->mix.audio->microphone(device, d->stereo, d->noiseSuppression,
+                                   d->traceEcho);
   }
   watch(dev, d->events, channel);
   auto *input = GST_ELEMENT(gst_object_ref(d->input[channel]));
   auto *ctx = new Context{d->events, channel, input, key};
-  if (!video)
-    ctx->echo = d->mix.echo.get();
   ctx->stereo = d->stereo;
   ctx->lossless = channel == 2 && d->lossless;
   if (channel == 2)

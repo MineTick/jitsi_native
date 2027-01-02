@@ -167,8 +167,12 @@ void switch_audio(GstElement *pipeline, bool input) {
 }
 #endif
 
+bool soundEnabled(bool chat) {
+  return settings().value(chat ? "chatSounds" : "sounds", true).toBool();
+}
+
 void play_sound(rust::Slice<const uint8_t> wav, bool chat) {
-  if (!settings().value(chat ? "chatSounds" : "sounds", true).toBool())
+  if (!soundEnabled(chat))
     return;
   g_autoptr(GError) error = nullptr;
   const auto sound = std::string("appsrc name=chime caps=audio/x-wav ! "

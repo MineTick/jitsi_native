@@ -10,3 +10,4 @@ inline constexpr auto audioSink = "autoaudiosink";
 
 void watch_audio(GstElement *pipeline);
 void switch_audio(GstElement *pipeline, bool input);
+bool soundEnabled(bool chat);

@@ -5,7 +5,7 @@
 
 struct Events;
 void test_video_recovery(Events &events);
-void test_echo_alignment();
+typedef struct _GstElement GstElement;
 struct AudioChange;
 struct AudioOptions;
 struct MediaData;
@@ -27,6 +27,7 @@ public:
   void track(bool video, uint8_t pt, uint32_t ssrc, uint32_t opus_bitrate,
              bool stereo, uint8_t red);
   void volume(uint32_t ssrc, uint32_t percent);
+  bool chime(rust::Slice<const uint8_t> pcm, bool chat);
   void stats();
   bool adapt(uint8_t viewer_limit, bool try_udp = false);
   void test_feedback();
@@ -43,6 +44,7 @@ public:
   void test_sources(bool network, uint32_t audio_ssrc, uint32_t desktop_ssrc,
                     uint32_t screen_fps);
   void test_microphone();
+  void test_speakers();
   void test_echo(bool stereo, bool burst);
   void test_red(bool network);
   void screen(int32_t fd, uint32_t node, uint64_t serial,

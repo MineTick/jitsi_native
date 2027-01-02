@@ -1034,6 +1034,23 @@ impl<'a> Room<'a> {
         self.report_screen();
     }
 
+    fn sound(&mut self, name: &str) {
+        if let Some(call) = &mut self.call {
+            let Some((pcm, chat)) = crate::media::notification_pcm(name) else {
+                return;
+            };
+            match call.peer.pin_mut().chime(pcm, chat) {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(error) => {
+                    emit(self.window, "warning", error.to_string());
+                    return;
+                }
+            }
+        }
+        emit(self.window, "sound", name);
+    }
+
     fn start_screen(&mut self) -> Result<()> {
         let Some(screen) = &self.screen else {
             return Ok(());
@@ -1608,7 +1625,7 @@ impl<'a> Room<'a> {
                     self.show_screens();
                 } else {
                     emit(self.window, "joined", &self.server.room);
-                    emit(self.window, "sound", "joined");
+                    self.sound("joined");
                 }
                 let bosh = n.parent_element().is_some_and(|p| p.has_tag_name("body"));
                 emit(self.window, "xmpp", if bosh { "BOSH" } else { "WebSocket" });
@@ -1625,7 +1642,7 @@ impl<'a> Room<'a> {
                 call.downloads.remove(id);
             }
             if self.users.remove(id).is_some() && self.stage == Stage::Room {
-                emit(self.window, "sound", "left");
+                self.sound("left");
             }
             for source in self.sources.values_mut() {
                 if source.as_deref().and_then(|k| k.split('/').next()) == Some(id) {
@@ -1741,7 +1758,7 @@ impl<'a> Room<'a> {
                         );
                     }
                 }
-                emit(self.window, "sound", "joined");
+                self.sound("joined");
             }
             emit(
                 self.window,
@@ -3145,7 +3162,7 @@ async fn serve(
                         send(&room.tx,chat_message(&server.jid(), &text, &stanza, &actor, &quote))?;
                     }
                 }
-                Some(Command::ChatSound)=>emit(window,"sound","message"),
+                Some(Command::ChatSound)=>room.sound("message"),
                 Some(Command::Transfer(id,location,image))=>{
                     if let Err(error)=room.transfer_file(http,id,location,image) {
                         emit(window,"warning",error.to_string());
@@ -3937,6 +3954,34 @@ mod tests {
         room.stage = Stage::Room;
         room.focus_muc = format!("{}/focus", server.jid());
         (room, out)
+    }
+
+    #[tokio::test]
+    #[ignore = "requires webrtcdsp and local UDP sockets"]
+    async fn notifications_use_the_echo_reference() -> Result<()> {
+        let server = meeting_server()?;
+        let (window, sounds) = observe(&["sound"]);
+        let (mut room, _out) = joined(&server);
+        room.window = &window;
+        room.join.audio.echo_cancel = true;
+        offer_audio(&mut room)?;
+        room.call.as_mut().unwrap().peer.pin_mut().test_speakers()?;
+        room.sound("message");
+        let guest = format!("{}/guest", server.jid());
+        room.receive(&format!("<presence from='{guest}'/>"))?;
+        room.receive(&format!("<presence from='{guest}' type='unavailable'/>"))?;
+        assert_eq!(sounds.try_iter().count(), 0, "bypassed call mixer");
+        room.call
+            .as_mut()
+            .unwrap()
+            .peer
+            .pin_mut()
+            .filters(false, false)?;
+        room.sound("message");
+        assert_eq!(sounds.try_recv()?, "message");
+        room.leave()?;
+        assert_eq!(sounds.try_recv()?, "left");
+        Ok(())
     }
 
     #[tokio::test]
